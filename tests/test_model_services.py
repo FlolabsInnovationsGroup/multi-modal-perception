@@ -1,12 +1,16 @@
 import io
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi import HTTPException
 from starlette.datastructures import Headers, UploadFile
+from fastapi.testclient import TestClient
 
 from api.process import process_data
 from api.speech import transcribe_audio
+from main import app
 from services.minicpm_service import MiniCPMService
 from services.whisper_service import WhisperService
 
@@ -127,6 +131,75 @@ class ModelServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.transcript, "hello")
         self.assertEqual(result.model, "small")
+
+    def test_process_http_request_flows_through_both_model_services(self):
+        requests = []
+
+        def gpu_handler(request):
+            requests.append(request)
+            if request.url.path == "/v1/transcribe":
+                self.assertIn(b"audio-bytes", request.content)
+                return httpx.Response(
+                    200,
+                    json={"transcript": "turn left", "model": "small"},
+                )
+            if request.url.path == "/v1/generate":
+                payload = json.loads(request.content)
+                self.assertEqual(
+                    payload["prompt"],
+                    "What is in this image?\n\nAudio transcript:\nturn left",
+                )
+                self.assertTrue(payload["image"].startswith("data:image/jpeg;base64,"))
+                return httpx.Response(
+                    200,
+                    json={
+                        "output": "A road is visible.",
+                        "model": "openbmb/MiniCPM-V-4.6",
+                    },
+                )
+            return httpx.Response(404)
+
+        real_async_client = httpx.AsyncClient
+
+        def model_api_client(*args, **kwargs):
+            return real_async_client(
+                transport=httpx.MockTransport(gpu_handler),
+                timeout=kwargs.get("timeout"),
+            )
+
+        whisper_service = WhisperService()
+        whisper_service._base_url = "http://gpu.test"
+        minicpm_service = MiniCPMService()
+        minicpm_service._base_url = "http://gpu.test"
+
+        with (
+            patch("api.process.get_whisper_service", return_value=whisper_service),
+            patch("api.process.get_minicpm_service", return_value=minicpm_service),
+            patch("httpx.AsyncClient", side_effect=model_api_client),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/process",
+                data={"text_input": "What is in this image?"},
+                files={
+                    "audio_file": ("question.wav", b"audio-bytes", "audio/wav"),
+                    "image_file": ("scene.jpg", b"image-bytes", "image/jpeg"),
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "result": "A road is visible.",
+                "model": "openbmb/MiniCPM-V-4.6",
+                "file_type": "image",
+            },
+        )
+        self.assertEqual(
+            [request.url.path for request in requests],
+            ["/v1/transcribe", "/v1/generate"],
+        )
 
 
 if __name__ == "__main__":

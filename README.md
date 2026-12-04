@@ -131,6 +131,18 @@ The project uses **one `requirements.txt`** and **one `.venv`** at the **reposit
 pip install -r requirements.txt
 ```
 
+### Test model routing
+
+Run the unit and HTTP integration tests:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The HTTP integration test sends a multipart request through `/process` and
+verifies both GPU-service calls and the response. It uses a mocked model
+backend; it does not download model weights or prove live GPU inference.
+
 Using a virtual environment is recommended:
 
 ```bash
