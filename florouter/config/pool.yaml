@@ -1,0 +1,46 @@
+# FloRouter pool tags.
+#
+# Each entry is a LiteLLM model name that FloRouter may route to, with the facts
+# hard rules need. A model also needs fresh rows in FloBrain's score table before
+# it is routable (FR-5); listing it here is not enough.
+#
+#   tags:           local  -> runs on FloLabs-controlled hardware (private requests)
+#                   vision -> accepts image input
+#   context_window: total tokens the model accepts (from LiteLLM's model cost map)
+#
+# Order matters in one case only: when the default model is blocked by a hard
+# rule, the first allowed model in this list is used instead.
+#
+# This pool is the one tested end to end on 4 Dec 2026 with FloBench (see
+# docs/florouter/README.md, "Live test results"). No model here is tagged local,
+# so requests marked private are refused until a local model is added, for
+# example Qwen served by Ollama:
+#   - name: ollama_chat/qwen3:4b-instruct-2507-q4_K_M
+#     tags: [local]
+#     context_window: 32768
+version: 2
+
+models:
+  - name: groq/openai/gpt-oss-20b
+    tags: []
+    context_window: 131072
+
+  - name: groq/openai/gpt-oss-120b
+    tags: []
+    context_window: 131072
+
+  - name: cohere_chat/command-r7b-12-2024
+    tags: []
+    context_window: 128000
+
+  - name: cohere_chat/command-a-03-2025
+    tags: []
+    context_window: 256000
+
+  - name: gemini/gemini-3.5-flash-lite
+    tags: [vision]
+    context_window: 1048576
+
+  - name: gemini/gemini-3.5-flash
+    tags: [vision]
+    context_window: 1048576

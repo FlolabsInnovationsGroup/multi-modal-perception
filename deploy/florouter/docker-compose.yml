@@ -1,0 +1,50 @@
+# FloRouter with its LiteLLM proxy. Run from this folder:
+#   cp .env.example .env    (then fill it in)
+#   docker compose up --build
+#
+# LiteLLM runs in its own container from a pinned version (NFR-6); the version
+# is set in litellm.Dockerfile. Versions 1.82.7 and 1.82.8 are banned, and
+# FloRouter's /ready endpoint reports "banned" if it ever sees one.
+services:
+  litellm:
+    build:
+      context: .
+      dockerfile: litellm.Dockerfile
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+    volumes:
+      - ./litellm.config.yaml:/app/config.yaml:ro
+    # Not published: only FloRouter talks to LiteLLM.
+    expose:
+      - "4000"
+    restart: unless-stopped
+
+  florouter:
+    build:
+      context: ../..
+      dockerfile: florouter/Dockerfile
+    environment:
+      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_API_KEY: ${LITELLM_MASTER_KEY}
+      FLOROUTER_UPSTREAM_KEY_MODE: ${FLOROUTER_UPSTREAM_KEY_MODE:-service}
+      FLOROUTER_APP_KEYS: ${FLOROUTER_APP_KEYS:?set FLOROUTER_APP_KEYS in .env}
+      FLOROUTER_SCORE_TABLE: ${FLOROUTER_SCORE_TABLE:-}
+      FLOROUTER_ALERT_WEBHOOK: ${FLOROUTER_ALERT_WEBHOOK:-}
+    volumes:
+      # Decision log, score-table cache and shadow samples live here.
+      - florouter-data:/data
+      # Mount the config so policy edits take effect without a rebuild (FR-19).
+      - ../../florouter/config:/app/florouter/config:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      - litellm
+    restart: unless-stopped
+
+volumes:
+  florouter-data:
