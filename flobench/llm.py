@@ -89,7 +89,7 @@ class LiteLLMClient:
             "model": model,
             "messages": messages,
             "temperature": self.settings.temperature if temperature is None else temperature,
-            "max_tokens": max(max_tokens, self.settings.min_max_tokens),
+            "max_tokens": _clamp_tokens(max_tokens, self.settings.min_max_tokens, self.settings.max_max_tokens),
         }
         if self.settings.reasoning_effort:
             body["reasoning_effort"] = self.settings.reasoning_effort
@@ -155,3 +155,9 @@ class LiteLLMClient:
         if res.error or res.text is None:
             raise RuntimeError(res.error or "judge returned no text")
         return JudgeReply(text=res.text, cost_usd=res.cost_usd, model_version=res.model_version)
+
+
+def _clamp_tokens(requested: int, floor: int, ceiling: int) -> int:
+    """Raise to the run's floor, then cap at the model's output limit when one is set."""
+    value = max(requested, floor)
+    return min(value, ceiling) if ceiling else value

@@ -78,6 +78,8 @@ _SPEC_KEYS: dict[str, tuple[set[str], set[str]]] = {
         {
             "max_words", "min_words", "max_sentences", "min_sentences", "bullets", "starts_with",
             "ends_with", "must_include", "must_not_include", "language_script",
+            "sentences", "paragraphs", "paragraph_starts", "max_words_per_sentence", "forbidden_chars",
+            "min_words_per_sentence", "phrase_positions", "paragraph_figures", "max_word_repeats", "repeat_ignore",
         },
     ),
     "code": ({"entry"}, {"tests", "test_code", "timeout_s", "memory_mb", "float_tolerance"}),
@@ -183,6 +185,39 @@ def check_grader_spec(spec: Any, *, top: bool = True) -> list[str]:
             )
             if not ok:
                 errs.append('constraints: bullets must be an integer or {"min": n, "max": n}')
+        for k in ("sentences", "paragraphs", "max_words_per_sentence"):
+            if k in g and (not isinstance(g[k], int) or isinstance(g[k], bool) or g[k] < 0):
+                errs.append(f"constraints: {k} must be an integer >= 0")
+        if "min_words_per_sentence" in g and (not isinstance(g["min_words_per_sentence"], int)
+                                              or isinstance(g["min_words_per_sentence"], bool)
+                                              or g["min_words_per_sentence"] < 1):
+            errs.append("constraints: min_words_per_sentence must be an integer >= 1")
+        if "paragraph_figures" in g and not _is_str_list(g["paragraph_figures"]):
+            errs.append("constraints: paragraph_figures must be a non-empty list of non-empty strings")
+        if "max_word_repeats" in g and (not isinstance(g["max_word_repeats"], int)
+                                        or isinstance(g["max_word_repeats"], bool) or g["max_word_repeats"] < 1):
+            errs.append("constraints: max_word_repeats must be an integer >= 1")
+        if "repeat_ignore" in g:
+            if "max_word_repeats" not in g:
+                errs.append("constraints: repeat_ignore needs max_word_repeats")
+            if not _is_str_list(g["repeat_ignore"], allow_empty=True):
+                errs.append("constraints: repeat_ignore must be a list of non-empty strings")
+        if "phrase_positions" in g:
+            pp = g["phrase_positions"]
+            ok = isinstance(pp, list) and pp and all(
+                isinstance(x, dict) and set(x) <= {"phrase", "paragraph", "sentence"}
+                and isinstance(x.get("phrase"), str) and x["phrase"]
+                and isinstance(x.get("paragraph"), int) and not isinstance(x["paragraph"], bool) and x["paragraph"] >= 1
+                and ("sentence" not in x or x["sentence"] == "last"
+                     or (isinstance(x["sentence"], int) and not isinstance(x["sentence"], bool) and x["sentence"] >= 1))
+                for x in pp)
+            if not ok:
+                errs.append('constraints: phrase_positions must be a non-empty list of '
+                            '{"phrase": str, "paragraph": n>=1, "sentence": n>=1 or "last" (optional)}')
+        if "paragraph_starts" in g and not _is_str_list(g["paragraph_starts"]):
+            errs.append("constraints: paragraph_starts must be a non-empty list of non-empty strings")
+        if "forbidden_chars" in g and not (isinstance(g["forbidden_chars"], str) and g["forbidden_chars"]):
+            errs.append("constraints: forbidden_chars must be a non-empty string")
         for k in ("starts_with", "ends_with"):
             if k in g and not (isinstance(g[k], str) and g[k]):
                 errs.append(f"constraints: {k} must be a non-empty string")
@@ -591,6 +626,31 @@ def count_sentences(text: str) -> int:
     return sum(1 for p in parts if any(ch.isalnum() for ch in p))
 
 
+def split_sentences(text: str) -> list[str]:
+    """The sentences `count_sentences` counts, as strings (same preprocessing, same split)."""
+    text = _EMPHASIS_RE.sub("", text)
+    text = _ABBREV_RE.sub(lambda m: m.group(1) or m.group(2), text)
+    text = _LIST_NUM_RE.sub(r"\1", text)
+    return [p.strip() for p in _SENT_SPLIT_RE.split(text.strip()) if any(ch.isalnum() for ch in p)]
+
+
+_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+_PARA_SPLIT_RE = re.compile(r"\n\s*\n")
+_FIRST_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def split_paragraphs(text: str) -> list[str]:
+    """Paragraphs are blocks separated by one or more blank lines (whitespace-only lines count as blank)."""
+    return [p.strip() for p in _PARA_SPLIT_RE.split(text.strip()) if p.strip()]
+
+
+def first_word(text: str) -> str:
+    """The first word of a text, casefolded: leading punctuation and markdown are skipped, an inner
+    apostrophe stays ("don't"), and a hyphenated word ends at the hyphen."""
+    m = _FIRST_WORD_RE.search(unicodedata.normalize("NFKC", text).replace("’", "'"))
+    return m.group(0).casefold() if m else ""
+
+
 def count_bullets(text: str) -> int:
     return sum(1 for line in text.splitlines() if _BULLET_RE.match(line))
 
@@ -644,6 +704,60 @@ def grade_constraints(spec: dict, output: str, ctx: GradeContext) -> Verdict:
             return Verdict.fail(f"{sents} sentences > max {spec['max_sentences']}")
         if "min_sentences" in spec and sents < spec["min_sentences"]:
             return Verdict.fail(f"{sents} sentences < min {spec['min_sentences']}")
+    if "sentences" in spec and count_sentences(text) != spec["sentences"]:
+        return Verdict.fail(f"{count_sentences(text)} sentences, expected exactly {spec['sentences']}")
+    if "max_words_per_sentence" in spec:
+        longest = max((count_words(s) for s in split_sentences(text)), default=0)
+        if longest > spec["max_words_per_sentence"]:
+            return Verdict.fail(f"a sentence has {longest} words > max {spec['max_words_per_sentence']}")
+    if "paragraphs" in spec or "paragraph_starts" in spec:
+        paras = split_paragraphs(text)
+        if "paragraphs" in spec and len(paras) != spec["paragraphs"]:
+            return Verdict.fail(f"{len(paras)} paragraphs, expected exactly {spec['paragraphs']}")
+        if "paragraph_starts" in spec:
+            want = [first_word(w) for w in spec["paragraph_starts"]]
+            got = [first_word(p) for p in paras]
+            if got != want:
+                return Verdict.fail(f"paragraphs start with {got}, expected {want}")
+    if "forbidden_chars" in spec:
+        bad = sorted({ch for ch in spec["forbidden_chars"] if ch in text})
+        if bad:
+            return Verdict.fail(f"contains forbidden character(s) {bad}")
+    if "min_words_per_sentence" in spec:
+        shortest = min((count_words(s) for s in split_sentences(text)), default=0)
+        if shortest < spec["min_words_per_sentence"]:
+            return Verdict.fail(f"a sentence has {shortest} words < min {spec['min_words_per_sentence']}")
+    if "phrase_positions" in spec:
+        paras = split_paragraphs(text)
+        for pp in spec["phrase_positions"]:
+            if pp["paragraph"] > len(paras):
+                return Verdict.fail(f"no paragraph {pp['paragraph']} for {_short(pp['phrase'])!r}")
+            where = paras[pp["paragraph"] - 1]
+            label = f"paragraph {pp['paragraph']}"
+            if "sentence" in pp:
+                sents = split_sentences(where)
+                idx = len(sents) - 1 if pp["sentence"] == "last" else pp["sentence"] - 1
+                if not 0 <= idx < len(sents):
+                    return Verdict.fail(f"{label} has no sentence {pp['sentence']}")
+                where, label = sents[idx], f"sentence {pp['sentence']} of {label}"
+            if _loose(pp["phrase"]) not in _loose(where):
+                return Verdict.fail(f"{_short(pp['phrase'])!r} is not in {label}")
+    if "paragraph_figures" in spec:
+        figs = [_loose(f) for f in spec["paragraph_figures"]]
+        for k, para in enumerate(split_paragraphs(text), 1):
+            low = _loose(para)
+            hits = [f for f in figs if re.search(rf"(?<!\w){re.escape(f)}(?!\w)", low)]
+            if len(hits) != 1:
+                return Verdict.fail(f"paragraph {k} has {len(hits)} of the listed figures, expected exactly 1")
+    if "max_word_repeats" in spec:
+        ignore = {_loose(w) for w in spec.get("repeat_ignore", [])}
+        counts: dict[str, int] = {}
+        for tok in _WORD_RE.findall(unicodedata.normalize("NFKC", text).replace("’", "'").casefold()):
+            if tok not in ignore and not any(ch.isdigit() for ch in tok):
+                counts[tok] = counts.get(tok, 0) + 1
+        over = sorted(w for w, n in counts.items() if n > spec["max_word_repeats"])
+        if over:
+            return Verdict.fail(f"words used more than {spec['max_word_repeats']} times: {over[:5]}")
     if "bullets" in spec:
         n, b = count_bullets(text), spec["bullets"]
         lo, hi = (b, b) if isinstance(b, int) else (b.get("min", 0), b.get("max", 10**9))

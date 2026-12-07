@@ -172,10 +172,14 @@ def test_scores_and_report_on_offline_run(tmp_path, fixture_items):
     assert rep.returncode == 0 and "claude-sonnet" in rep.stdout and "/req" in rep.stdout
 
 
-def test_shipped_prices_file_has_no_real_entries():
+def test_shipped_prices_file_is_sourced_and_sane():
     from flobench.scores import load_prices
 
     path = ROOT / "flobench" / "prices.yaml"
     text = path.read_text(encoding="utf-8")
-    assert "UNVERIFIED" in text
-    assert load_prices(path) == {}  # placeholders are commented out
+    assert "Claude API reference" in text and "2026-11-03" in text  # where and when the prices came from
+    prices = load_prices(path)
+    assert prices, "expected the verified Claude list prices"
+    for name, p in prices.items():
+        values = p.values() if isinstance(p, dict) else p
+        assert all(float(v) > 0 for v in values), name

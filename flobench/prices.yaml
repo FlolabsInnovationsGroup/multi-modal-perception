@@ -5,12 +5,16 @@
 # Format: model name (exactly as passed to `import --model`) -> USD per million tokens.
 # Offline token counts are ESTIMATES (characters / 4), so offline costs are rough.
 #
-# The entries below are commented-out PLACEHOLDERS. Their numbers are NOT real prices and
-# are UNVERIFIED: look up the provider's current price list, put the real numbers in, and
-# uncomment. With no entry for a model, its score-table rows get cost 0 and `scores`
-# prints a loud warning.
+# With no entry for a model, its score-table rows get cost 0 and `scores` prints a loud warning.
 
+# Claude list prices: Anthropic first-party API rates, per million tokens, from the Claude API reference
+# (cached 2026-11-03). Haiku 5.5's rate applies to prompts up to 100K tokens. Re-check before quoting.
 models:
-  # claude-haiku:  {input_per_mtok: 0.0, output_per_mtok: 0.0}   # UNVERIFIED placeholder
-  # claude-sonnet: {input_per_mtok: 0.0, output_per_mtok: 0.0}   # UNVERIFIED placeholder
-  # claude-opus:   {input_per_mtok: 0.0, output_per_mtok: 0.0}   # UNVERIFIED placeholder
+  claude-haiku-5-5:  {input_per_mtok: 0.10, output_per_mtok: 0.50}
+  claude-sonnet-5-5: {input_per_mtok: 2.00, output_per_mtok: 10.00}
+  claude-opus-5-5:   {input_per_mtok: 4.00, output_per_mtok: 20.00}
+  claude-fable-5-2:  {input_per_mtok: 8.00, output_per_mtok: 40.00}
+  # Short names used by earlier offline runs.
+  claude-haiku:  {input_per_mtok: 0.10, output_per_mtok: 0.50}
+  claude-sonnet: {input_per_mtok: 2.00, output_per_mtok: 10.00}
+  claude-opus:   {input_per_mtok: 4.00, output_per_mtok: 20.00}
