@@ -36,3 +36,10 @@ def test_request_app_is_sent_as_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv("FLOBENCH_REQUEST_APP", "flobench")
     seen = _capture(load_settings(tmp_path / "none.yaml"))
     assert seen["metadata"] == {"app": "flobench"}
+
+
+def test_max_tokens_floor_and_ceiling():
+    from flobench.llm import _clamp_tokens
+    assert _clamp_tokens(2000, 16000, 0) == 16000
+    assert _clamp_tokens(12000, 2000, 4000) == 4000
+    assert _clamp_tokens(1000, 0, 4000) == 1000

@@ -111,6 +111,24 @@ must not be a model under test: the judge grader refuses to grade answers of its
 (names are compared loosely, so `claude-sonnet` and `anthropic/claude-sonnet-4-5` count as the
 same), and those items become grader errors.
 
+## Generated items (v2): five user tiers
+
+The hand-written hard items in `flobench/items` were too easy: strong models scored 94-100% on
+them. `flobench/gen` generates items from code instead. Each generator builds an item from a seed
+and a level, and computes the answer key itself, so keys are right by construction and the level
+can be raised when models catch up. Levels are real user tiers: 1 everyday user, 2 office power
+user, 3 builder or vibe coder, 4 professional engineer, 5 systems engineer. Tiers 1-2 score the
+router's `easy` cell and tiers 3-5 its `hard` cell. The rules are in `flobench/gen/CONTRACT.md`.
+
+    python -m flobench generate --list
+    python -m flobench generate --out flobench/items_v2 --seed v2-2026-12-07 --per-cell 6
+    python -m flobench run --models <names> --items flobench/items_v2
+
+`flobench/items_v2` is the 240-item set used on 7 Dec 2026 (6 items per task and tier). A new
+seed gives fresh items no model has seen. For reasoning models, set `FLOBENCH_MIN_MAX_TOKENS`
+(for example 16000) so answers are not cut off, and `FLOBENCH_MAX_MAX_TOKENS` to a model's
+output limit when it is lower (Cohere: 8000 for command-a, 4000 for command-r7b).
+
 ## Items and graders
 
 Items are `flobench/items/<task_type>.jsonl`, format in SPEC.md. `validate` checks: JSON per

@@ -71,6 +71,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--manifest", type=Path, default=None,
                    help="MANIFEST.json from export (default: looked for next to the answers)")
     p.add_argument("--repeat", type=int, default=0, help="repeat index to record (for several answer sets)")
+
+    p = sub.add_parser("generate", help="generate hard items with computed answers (flobench/gen)")
+    p.add_argument("--out", type=Path, default=Path("flobench/items_hard"))
+    p.add_argument("--seed", default="2026", help="same seed, same items")
+    p.add_argument("--per-level", type=int, default=6, help="items per generator per level")
+    p.add_argument("--per-cell", type=int, default=None,
+                   help="items per (task, level) cell, shared between generators (replaces --per-level)")
+    p.add_argument("--levels", type=lambda v: [int(x) for x in _csv(v)], default=None, help="e.g. 1,2,3 (default 1-5)")
+    p.add_argument("--tasks", type=_csv, default=None)
+    p.add_argument("--generators", type=_csv, default=None, help="generator names, e.g. reasoning.ledger")
+    p.add_argument("--list", action="store_true", help="list generators and exit")
     return parser
 
 
@@ -104,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
         from flobench.offline import cli_import
 
         return cli_import(args)
+    if args.command == "generate":
+        from flobench.gen import cli_generate
+
+        return cli_generate(args)
     return 2
 
 

@@ -32,6 +32,7 @@ class Settings:
     # Reasoning models spend part of max_tokens on hidden thinking. Raise every
     # item's budget to at least this, so answers are not cut off by the budget.
     min_max_tokens: int = 0
+    max_max_tokens: int = 0  # 0 = no ceiling; set to a model's output limit (FLOBENCH_MAX_MAX_TOKENS)
     # Sent as `reasoning_effort` when set (low, medium, high); LiteLLM drops it for
     # models that do not support it.
     reasoning_effort: str = ""
@@ -62,6 +63,7 @@ _ENV = {
     "code_timeout_s": "FLOBENCH_CODE_TIMEOUT_S",
     "code_memory_mb": "FLOBENCH_CODE_MEMORY_MB",
     "min_max_tokens": "FLOBENCH_MIN_MAX_TOKENS",
+    "max_max_tokens": "FLOBENCH_MAX_MAX_TOKENS",
     "reasoning_effort": "FLOBENCH_REASONING_EFFORT",
     "request_app": "FLOBENCH_REQUEST_APP",
 }
