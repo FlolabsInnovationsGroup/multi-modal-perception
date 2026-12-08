@@ -82,6 +82,8 @@ On the multimodal side: 403 maps to `ACCESS_DENIED`; 409 and 503 map to `CREDENT
 
 ## 5. Routes multimodal will expose
 
+**Update 2026-12-08 (T5.7, pending Ofon's agreement).** The three routes below are now served as `/provider/invoke`, `/provider/transcribe` and `/provider/validate`, because a separate speech feature on `main` uses `POST /transcribe`. Request and response formats are unchanged.
+
 No route is registered until sections 3 and 4 are agreed, HTTPS is in place and the joint tests pass. `/process` and `/openAI` stay unchanged until M2 is verified in staging (B6.22).
 
 **`POST /invoke`** (JSON, text generation)

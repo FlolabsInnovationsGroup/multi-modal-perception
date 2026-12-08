@@ -375,6 +375,23 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### T5.7 evidence — 2026-12-08 (provider routes under /provider/)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T5.7, Mani, approved 2026-12-08: rename the provider routes, not the speech routes. Local only: no push, no deployment. The new paths need Ofon's agreement before staging |
+| Cause | The speech routes merged on `main` in #24 (2026-12-08) serve `POST /transcribe` with the company OpenAI key. The key check skipped `/transcribe` for the provider route (T5-D4), so once both were present the speech route answered without the service key |
+| Change | Provider routes moved to `/provider/invoke`, `/provider/transcribe` and `/provider/validate` (`APIRouter(prefix="/provider")`). The key check skips exactly those three paths, so the speech routes `/transcribe` and `/synthesize` need the service key. Request and response formats unchanged |
+| Branches | `fix/service-key-guard`: merged `origin/main` (`fead580`), then skip list and tests (`e0ec110`). `provider-integration-clean`: merged the guard branch, with the prefix and test paths (`d3dcb19`) |
+| Files | `api/service_auth.py`, `api/provider_routes.py`, `main.py`, `README.md`; tests `test_service_auth.py`, `test_live_routes.py`, `test_import_safety.py` |
+| Red | Guard branch with `main` merged, before the fix: the speech `/transcribe` answered 200 with no key, a wrong key or a signed token, and the new route check found `POST /transcribe` served by `api.speech` (9 failures) |
+| Green | **283/283** provider suite, 15/15 service key check and 2/2 old-route smoke tests on Python 3.12.10 |
+| Mutation | Removing the `/provider` prefix: the duplicate-route and pass-through tests fail. Putting `/transcribe` back in the skip list: the skip-list and speech-route tests fail |
+| New checks | Speech routes need the service key; a skipped path may only be served by `api/provider_routes.py`; no two served routes share a method and path; the static route check lists routes per file, so two files sharing a path no longer hide each other |
+| Test note | This FastAPI version keeps each included router as one wrapped entry in `app.routes`. The route listing walks into those entries and fails loudly if it cannot find known routes, so it cannot pass by finding nothing |
+| Reviewer decision | Pending Mani |
+| Not covered | Ofon's side still uses the old paths; whether the backend sends the service key on `/openAI` and the speech routes; anything on the live server |
+
 ### T5.6 evidence — 2026-11-25 (numeric credential version)
 
 | Item | Detail |

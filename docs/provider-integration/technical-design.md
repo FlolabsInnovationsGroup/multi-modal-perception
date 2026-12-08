@@ -526,7 +526,9 @@ Local implementation of the P-1 contract as answered on 2026-11-15. Values the b
 
 **Known limits.** Replay refusal here is per process; single use across workers and instances is enforced by the backend's resolve endpoint, confirmed on 2026-11-22 (C-8: `TokenReplayGuard` table with a unique `(jti, kind)` constraint shared by all backend instances). The route reads the binding from the token itself, so the handler's "requested equals verified" comparison is not a second, independent control.
 
-**Coexistence with the short-term key check.** Branch `fix/service-key-guard` protects every other route with `MULTIMODAL_API_KEY` and exempts these three routes (T5-D4).
+**Route paths (T5.7, 2026-12-08).** The routes are served as `/provider/invoke`, `/provider/transcribe` and `/provider/validate`. They were `/invoke`, `/transcribe` and `/validate` until the speech feature on `main` (#24) took `POST /transcribe` for a route that uses the company OpenAI key. Request and response formats are unchanged. The backend's agreed paths (B6, C-5) need to change accordingly; pending Ofon's agreement.
+
+**Coexistence with the short-term key check.** Branch `fix/service-key-guard` protects every other route with `MULTIMODAL_API_KEY`, including the speech routes, and skips exactly these three paths (T5-D4, T5-D5). Tests check that a skipped path is served only by `api/provider_routes.py` and that no two routes share a method and path.
 
 ### Handoff checklist
 

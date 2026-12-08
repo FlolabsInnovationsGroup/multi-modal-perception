@@ -9,7 +9,8 @@ Current state (2026-10-23): T1 L1-L8 accepted.
 - **T4.1 implemented and accepted by Mani on 2026-10-23** (uncommitted; no independent reviewer).
 - **T4.2 and review fix F1 accepted by Mani on 2026-10-23** (no independent reviewer). R1-R4 fixed; full suite **194/194** in `.venv`; R5-R9 are recorded follow-ups. T4.1, T4.2 and F1 are committed locally together (not pushed).
 - **2026-11-18 security update:** packages upgraded to fix the five Dependabot alerts on `main` and the Starlette 0.36.3 advisories (branch `fix/dependency-security`, merged here). Verified first in a throwaway environment: 275/275, 12/12 and the new old-route smoke tests pass, with identical old-route behavior.
-- **2026-11-20:** the security package update (`fix/dependency-security`, pull request #22) was reviewed and merged into `main` by Mani, which deployed it to production.
+- **2026-11-20:** the security package update (`fix/dependency-security`, pull request #22) was reviewed and merged into `main` by Mani. Correction (2026-12-08): the deploy run that followed still targeted ECS and failed, so the update did not reach production. The service runs on EC2.
+- **2026-12-08:** `main` gained the EC2 deploy workflow (#25, Arsema) and the speech routes `/transcribe` and `/synthesize` (#24). Every deploy run on `main` so far has failed within seconds, so the server still runs older code. The service key now exists in AWS Secrets Manager but is not yet loaded on the server. The speech `/transcribe` clashed with the provider `/transcribe` that the key check skips; T5.7 moves the provider routes under `/provider/` (local only; needs Ofon's agreement).
 - **2026-11-22:** Ofon answered C-1 to C-8 (review record). All are settled except C-7 (backend tests, in his current sprint). His confirmed resolve reply sends `credential_version` as a number, which the T5 code refuses (fails closed): fix T5.6 is proposed. The backend already sends `MULTIMODAL_API_KEY` on every `/process` call, so step 5 now waits only for the secret's ARN from the infrastructure owner.
 - **M1 signed off 2026-11-18.** Signed off by Mani (lead, owner and reviewer) on 2026-11-18 at commit `918d7e4` on `provider-integration-clean`; 275/275 offline tests on Python 3.12.10. No independent human reviewer; R5-R9 kept as low-severity follow-ups. This is not live or production readiness.
 - **2026-11-13:** backend answers to B1-B7 received and lead decisions D-1 to D-6 recorded (review record).
@@ -148,6 +149,23 @@ Local only, on `provider-integration-clean`. No route is registered, no real key
 | T4.6 | D-2, B6.23 | Pure mapping from module results to HTTP status and body, with `total_tokens` and `provider_request_id`; no route registered | Mapping tests for every error code; leakage tests on bodies |
 | T3.3 | D-4 | Speech-synthesis design note: Realtime API approach, dependency needs, limits and tests. No code. **Deferred to future work by Mani on 2026-11-13; not part of this feature or its pull request. Draft kept: [speech synthesis design](speech-synthesis-design.md)** | Design note reviewed; any dependency change proposed separately |
 | P-1 | D-1 to D-6 | M2 interface proposal for Ofon: signed context claims, credential endpoint request and response, states, error mapping, limits. **Shared 2026-11-13; backend answered all of O-1 to O-11 on 2026-11-15 (review record). Clarifications C-1 to C-7 open** | Document shared by Mani; Ofon's dated answers recorded |
+
+### T5.7 evidence — 2026-12-08 (provider routes under /provider/)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T5.7, Mani, approved 2026-12-08: rename the provider routes, not the speech routes. Local only: no push, no deployment. The new paths need Ofon's agreement before staging |
+| Cause | The speech routes merged on `main` in #24 (2026-12-08) serve `POST /transcribe` with the company OpenAI key. The key check skipped `/transcribe` for the provider route (T5-D4), so once both were present the speech route answered without the service key |
+| Change | Provider routes moved to `/provider/invoke`, `/provider/transcribe` and `/provider/validate` (`APIRouter(prefix="/provider")`). The key check skips exactly those three paths, so the speech routes `/transcribe` and `/synthesize` need the service key. Request and response formats unchanged |
+| Branches | `fix/service-key-guard`: merged `origin/main` (`fead580`), then skip list and tests (`e0ec110`). `provider-integration-clean`: merged the guard branch, with the prefix and test paths (`d3dcb19`) |
+| Files | `api/service_auth.py`, `api/provider_routes.py`, `main.py`, `README.md`; tests `test_service_auth.py`, `test_live_routes.py`, `test_import_safety.py` |
+| Red | Guard branch with `main` merged, before the fix: the speech `/transcribe` answered 200 with no key, a wrong key or a signed token, and the new route check found `POST /transcribe` served by `api.speech` (9 failures) |
+| Green | **283/283** provider suite, 15/15 service key check and 2/2 old-route smoke tests on Python 3.12.10 |
+| Mutation | Removing the `/provider` prefix: the duplicate-route and pass-through tests fail. Putting `/transcribe` back in the skip list: the skip-list and speech-route tests fail |
+| New checks | Speech routes need the service key; a skipped path may only be served by `api/provider_routes.py`; no two served routes share a method and path; the static route check lists routes per file, so two files sharing a path no longer hide each other |
+| Test note | This FastAPI version keeps each included router as one wrapped entry in `app.routes`. The route listing walks into those entries and fails loudly if it cannot find known routes, so it cannot pass by finding nothing |
+| Reviewer decision | Pending Mani |
+| Not covered | Ofon's side still uses the old paths; whether the backend sends the service key on `/openAI` and the speech routes; anything on the live server |
 
 ### T5.6 evidence — 2026-11-25 (numeric credential version)
 

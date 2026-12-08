@@ -638,3 +638,18 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Also reported.** The backend already sends `Authorization: Bearer {MULTIMODAL_API_KEY}` on every `/process` call, so the short-term key check can be switched on once the secret exists in AWS. Infrastructure requests (HTTPS, private network, secrets, gateway upload limit, log retention) were escalated by Ofon to the infrastructure owner. The staging URL and approved-model confirmation follow once HTTPS exists.
 
 **Finding (multimodal review, 2026-11-25).** The T5 code represents the credential version as an identifier string, as in the proposal. With Ofon's numeric `credential_version`, the token checker refuses the binding (`ACCESS_DENIED`), so every real request would fail closed. No key could be misused, but staging would fail on the first call. Proposed fix T5.6: accept a positive whole-number version in the token and the resolve reply, convert it to one canonical internal form, and refuse other types. **Approved by Mani and implemented on 2026-11-25** (evidence in the delivery plan); the `/validate` reply now returns the version as a number.
+
+## T5.7 route rename — 2026-12-08
+
+**Finding (multimodal review, 2026-12-08).** Pull request #24 (speech routes, merged into `main` on 2026-12-08) serves `POST /transcribe` with the company OpenAI key. The short-term key check skipped `/transcribe` because the provider route of that name verifies the backend's signed token (T5-D4). With both on one branch, the speech route answered without the service key; a test confirmed it. Neither route is live: every deploy on `main` has failed so far.
+
+**Decision.** Mani chose on 2026-12-08 to move the provider routes under `/provider/` rather than rename the speech routes. Reason: the skip list should name paths no other feature can take by accident. Renaming the speech routes would fix this clash but keep generic names in the skip list.
+
+- **T5-D5.** Replaces the path names in T5-D4 and B6.21/D-4: the provider routes are `/provider/invoke`, `/provider/transcribe` and `/provider/validate`, and the key check skips exactly these three. Request and response formats are unchanged.
+- **Approvals.** Mani approved the local Git steps on 2026-12-08 (branch switches, merging `main` into `fix/service-key-guard`, merging that branch into `provider-integration-clean`, local commits). Push not approved.
+
+**Effect on the backend.** The paths agreed on 2026-11-15 (B6) and the validate call in C-5 use `/invoke`, `/transcribe` and `/validate`; they need to change to the new paths. Pending Ofon's agreement.
+
+**Open before the key check is switched on.** The backend reported sending `Authorization: Bearer {MULTIMODAL_API_KEY}` on every `/process` call (2026-11-22). Whether it also does so on `/openAI` and the speech routes must be confirmed, and its value must match the secret Arsema created, or those calls will be refused.
+
+**Correction.** The delivery plan's 2026-11-20 entry said merging #22 deployed it to production. The deploy failed (it still targeted ECS); the service runs on EC2.
