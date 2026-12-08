@@ -130,12 +130,14 @@ def test_vcs_directories_are_skipped(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation requires extra privileges")
 def test_symlinks_are_not_followed(tmp_path):
-    target = tmp_path / "outside"
+    scan_root = tmp_path / "repo"
+    scan_root.mkdir()
+    target = tmp_path / "outside"  # outside the scanned folder
     target.write_text("ghp_" + ("c" * 36), encoding="utf-8")
-    link = tmp_path / "alias.py"
+    link = scan_root / "alias.py"
     link.symlink_to(target)
 
-    assert scanner.scan_tree(tmp_path) == []
+    assert scanner.scan_tree(scan_root) == []
 
 
 def test_exit_codes(tmp_path):
