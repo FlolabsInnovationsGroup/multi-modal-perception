@@ -30,8 +30,12 @@ MIN_KEY_LENGTH = 32
 OPEN_PATHS: FrozenSet[str] = frozenset({"/health"})
 # Credentialed routes (provider integration T5, decision T5-D4): each request carries the
 # backend's signed, short-lived token in the Authorization header and is verified by those
-# routes, so the shared key check must not intercept them.
-SELF_AUTHENTICATED_PATHS: FrozenSet[str] = frozenset({"/invoke", "/transcribe", "/validate"})
+# routes, so the shared key check must not intercept them. T5.7: they live under /provider/
+# and are matched exactly, so a route elsewhere with a generic name (the speech /transcribe,
+# which uses the company OpenAI key) can never skip this check by sharing a name.
+SELF_AUTHENTICATED_PATHS: FrozenSet[str] = frozenset(
+    {"/provider/invoke", "/provider/transcribe", "/provider/validate"}
+)
 
 logger = logging.getLogger(__name__)
 
