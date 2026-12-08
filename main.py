@@ -1,15 +1,15 @@
 """
 Multimodal Perception Microservice — main orchestration and API.
 
-Trigger: FastAPI POST /process with JSON body.
-Input/Output: Text (Pydantic models) for now; extensible for future multimodal (vLLM, etc.).
+Perception routes accept text and audio as form data.
+Standalone speech routes accept raw recordings or JSON text.
 """
 from fastapi import FastAPI
 import logging
 
 from dotenv import load_dotenv
 
-from api import health, openAI, process, provider_routes
+from api import health, openAI, process, provider_routes, speech
 from api.service_auth import ServiceKeyMiddleware
 
 logging.basicConfig(level=logging.INFO)
@@ -23,14 +23,17 @@ app = FastAPI(
 )
 
 # Short-term guard: every route except /health and the token-verified provider routes
-# (/invoke, /transcribe, /validate) needs the backend's MULTIMODAL_API_KEY.
+# (/provider/invoke, /provider/transcribe, /provider/validate) needs the backend's
+# MULTIMODAL_API_KEY. The speech routes use the company OpenAI key, so they need it too.
 app.add_middleware(ServiceKeyMiddleware)
 
 app.include_router(health.router, tags=["System"])
 app.include_router(process.router, tags=["Perception"])
 app.include_router(openAI.router, tags=["OpenAI"])
-# Credentialed routes (T5): /invoke, /transcribe, /validate. Each request needs the
-# backend's signed token; without live settings they answer 503 and never use a key.
+app.include_router(speech.router, tags=["Speech"])
+# Credentialed routes (T5, T5.7): /provider/invoke, /provider/transcribe, /provider/validate.
+# Each request needs the backend's signed token; without live settings they answer 503 and
+# never use a key.
 app.include_router(provider_routes.router, tags=["Provider integration"])
 
 if __name__ == "__main__":

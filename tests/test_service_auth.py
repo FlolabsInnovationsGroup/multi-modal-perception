@@ -21,7 +21,8 @@ import httpx
 import main
 from api import openAI as openai_route
 from api import process as process_route
-from api.service_auth import ENV_VAR, MIN_KEY_LENGTH, ServiceKeyMiddleware
+from api import speech as speech_route
+from api.service_auth import ENV_VAR, MIN_KEY_LENGTH, SELF_AUTHENTICATED_PATHS, ServiceKeyMiddleware
 
 SERVICE_KEY = "test-service-key-redacted-0123456789abcdef"
 WRONG_KEY = "test-service-key-wrong-0123456789abcdefghij"
@@ -36,6 +37,14 @@ class FakeService:
         self.calls += 1
         return "Synthetic answer", 7
 
+    async def transcribe_audio(self, audio, filename):
+        self.calls += 1
+        return "Synthetic transcript"
+
+    async def synthesize_speech(self, text):
+        self.calls += 1
+        return b"RIFF-synthetic-audio"
+
 
 class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -44,6 +53,7 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.dict(os.environ, {ENV_VAR: SERVICE_KEY, "OPENAI_API_KEY": OPENAI_CANARY}),
             mock.patch.object(process_route, "get_ultra_fast_service", return_value=self.fake),
             mock.patch.object(openai_route, "get_ultra_fast_service", return_value=self.fake),
+            mock.patch.object(speech_route, "get_ultra_fast_service", return_value=self.fake),
         ]
         for patcher in patchers:
             patcher.start()
@@ -58,6 +68,11 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
         transport = httpx.ASGITransport(app=main.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://service.test") as client:
             return await client.get(path, headers=headers or {})
+
+    async def send_raw(self, path, headers=None, **kwargs):
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://service.test") as client:
+            return await client.post(path, headers=headers or {}, **kwargs)
 
     def assertRejected(self, response, status=401):
         self.assertEqual(response.status_code, status)
@@ -181,29 +196,89 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(secret, joined)
         self.assertIn("not configured", joined)
 
+    async def test_speech_routes_are_protected(self):
+        """T5.7: the speech routes use the company OpenAI key, so they need the service key."""
+        requests = {
+            "/transcribe": {"content": b"RIFF-synthetic-recording", "headers": {"Content-Type": "audio/wav"}},
+            "/synthesize": {"json": {"text": "Hello"}, "headers": {}},
+        }
+        for path, request in requests.items():
+            for name, auth in (("no key", {}), ("wrong key", {"Authorization": f"Bearer {WRONG_KEY}"}),
+                               ("signed token", {"Authorization": "Bearer signed.jwt.token"})):
+                with self.subTest(path=path, case=name):
+                    kwargs = {k: v for k, v in request.items() if k != "headers"}
+                    response = await self.send_raw(path, headers={**request["headers"], **auth}, **kwargs)
+                    self.assertRejected(response)
+        kwargs = {k: v for k, v in requests["/transcribe"].items() if k != "headers"}
+        response = await self.send_raw("/transcribe", headers={**requests["/transcribe"]["headers"],
+                                                               "Authorization": f"Bearer {SERVICE_KEY}"}, **kwargs)
+        self.assertEqual((response.status_code, response.json()), (200, {"text": "Synthetic transcript"}))
+        response = await self.send_raw("/synthesize", headers={"Authorization": f"Bearer {SERVICE_KEY}"},
+                                       json={"text": "Hello"})
+        self.assertEqual((response.status_code, response.content), (200, b"RIFF-synthetic-audio"))
+        self.assertEqual(self.fake.calls, 2)
+
+    def test_skipped_paths_are_served_only_by_provider_routes(self):
+        """T5.7: a path the key check skips must never reach a route outside the provider module."""
+        self.assertTrue(SELF_AUTHENTICATED_PATHS)
+        for method, path, module in all_routes():
+            if path in SELF_AUTHENTICATED_PATHS:
+                with self.subTest(route=(method, path)):
+                    self.assertEqual(module, "api.provider_routes")
+
+    def test_no_two_routes_share_a_method_and_path(self):
+        """T5.7: with duplicates, whichever router is included first silently wins."""
+        routes = [(method, path) for method, path, _ in all_routes()]
+        duplicates = sorted({route for route in routes if routes.count(route) > 1})
+        self.assertEqual(duplicates, [])
+
     async def test_token_verified_provider_routes_are_not_intercepted(self):
-        """T5-D4: /invoke, /transcribe and /validate check the backend's signed token themselves.
+        """T5-D4, T5.7: /provider/invoke, /provider/transcribe and /provider/validate check the
+        backend's signed token themselves.
 
         The password check answers {"detail": ...}; the provider routes answer the D-2 format
         {"error_code", "message", "request_id"}. Without provider settings those routes reply
         503 NOT_CONFIGURED, which proves the request reached the route, not the password check.
+        The old unprefixed names, and near-misses of the new ones, get no such pass.
         """
+        self.assertEqual(SELF_AUTHENTICATED_PATHS,
+                         frozenset({"/provider/invoke", "/provider/transcribe", "/provider/validate"}))
         provider_env = ("FLOBRAIN_BACKEND_URL", "MULTIMODAL_SERVICE_SECRET", "CREDENTIAL_JWT_ISSUER",
                         "CREDENTIAL_JWT_AUDIENCE", "PROVIDER_APPROVED_TARGETS")
         for guard_configured in (True, False):
             env = {k: v for k, v in os.environ.items() if k not in provider_env and (guard_configured or k != ENV_VAR)}
             with self.subTest(password_configured=guard_configured), mock.patch.dict(os.environ, env, clear=True):
-                for path in ("/invoke", "/transcribe", "/validate"):
+                for path in sorted(SELF_AUTHENTICATED_PATHS):
                     response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
                     self.assertEqual(response.status_code, 503, path)
                     self.assertEqual(response.json()["error_code"], "NOT_CONFIGURED", path)
                     self.assertNotIn("detail", response.json())
-                legacy = await self.post("/process", headers={"Authorization": "Bearer signed.jwt.token"})
-                self.assertRejected(legacy, status=401 if guard_configured else 503)
-                self.assertIn("detail", legacy.json())
+                for path in ("/process", "/invoke", "/validate", "/provider/invoke/", "/provider"):
+                    response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
+                    self.assertRejected(response, status=401 if guard_configured else 503)
+                    self.assertIn("detail", response.json())
 
     def test_middleware_is_installed_on_the_app(self):
         self.assertIn(ServiceKeyMiddleware, [entry.cls for entry in main.app.user_middleware])
+
+
+def all_routes(routes=None, prefix=""):
+    """Every (method, full path, endpoint module) served by the app, including routes inside
+    included routers. Fails loudly, rather than finding nothing, if FastAPI changes how it
+    stores included routers."""
+    top = routes is None
+    found = []
+    for route in main.app.routes if top else routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            found += all_routes(original.routes, prefix + route.include_context.prefix)
+        else:
+            for method in getattr(route, "methods", None) or ():
+                found.append((method, prefix + route.path, getattr(route.endpoint, "__module__", None)))
+    if top:
+        paths = {(method, path) for method, path, _ in found}
+        assert {("POST", "/process"), ("POST", "/synthesize"), ("GET", "/health")} <= paths, "route listing broke"
+    return found
 
 
 def main_model():

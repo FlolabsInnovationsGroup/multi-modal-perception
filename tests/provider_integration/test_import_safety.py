@@ -117,8 +117,9 @@ class ImportSafetyTests(unittest.TestCase):
         main = ast.parse((REPO_ROOT / "main.py").read_text(encoding="utf-8"))
         included = sorted(ast.unparse(node.args[0]) for node in ast.walk(main)
                           if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "include_router")
-        self.assertEqual(included, ["health.router", "openAI.router", "process.router", "provider_routes.router"])
-        routes = {}
+        self.assertEqual(included, ["health.router", "openAI.router", "process.router", "provider_routes.router",
+                                    "speech.router"])
+        routes = set()  # T5.7: a set of (method, path, file), so two files sharing a path both show
         for path in sorted((REPO_ROOT / "api").glob("*.py")):
             source = path.read_text(encoding="utf-8")
             if path.name != "provider_routes.py":
@@ -127,11 +128,16 @@ class ImportSafetyTests(unittest.TestCase):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     for decorator in node.decorator_list:
                         if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
-                            routes[(decorator.func.attr, ast.literal_eval(decorator.args[0]))] = path.name
-        self.assertEqual(set(routes), {("get", "/health"), ("post", "/process"), ("post", "/openAI"),
-                                       ("post", "/invoke"), ("post", "/transcribe"), ("post", "/validate")})
-        self.assertEqual({path for key, path in routes.items() if key[1] in ("/invoke", "/transcribe", "/validate")},
-                         {"provider_routes.py"})
+                            routes.add((decorator.func.attr, ast.literal_eval(decorator.args[0]), path.name))
+        # Decorator paths; the provider router adds its "/provider" prefix (checked at runtime in
+        # tests/test_service_auth.py, which also checks no two served routes share a method and path).
+        self.assertEqual(routes, {("get", "/health", "health.py"), ("post", "/process", "process.py"),
+                                  ("post", "/openAI", "openAI.py"),
+                                  ("post", "/transcribe", "speech.py"), ("post", "/synthesize", "speech.py"),
+                                  ("post", "/invoke", "provider_routes.py"),
+                                  ("post", "/transcribe", "provider_routes.py"),
+                                  ("post", "/validate", "provider_routes.py")})
+        self.assertIn('APIRouter(prefix=PREFIX)', (REPO_ROOT / "api" / "provider_routes.py").read_text(encoding="utf-8"))
         self.assertNotIn("provider_integration", (REPO_ROOT / "main.py").read_text(encoding="utf-8"))
 
 

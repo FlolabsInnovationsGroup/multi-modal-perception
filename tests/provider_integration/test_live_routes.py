@@ -1,4 +1,4 @@
-"""T5.4: credentialed routes /invoke, /transcribe and /validate.
+"""T5.4, T5.7: credentialed routes /provider/invoke, /provider/transcribe and /provider/validate.
 
 End to end through FastAPI with the live token checker and credential reader,
 both talking to a simulated backend over httpx.MockTransport. Provider calls go
@@ -108,7 +108,7 @@ class InvokeTests(RouteTestCase):
     async def test_invoke_success_uses_the_resolved_key(self):
         rig = RouteRig()
         token = rig.token(jti="req-invoke-1")
-        response = await rig.call("/invoke", token=token, json={"text": "Hello", "generation_model": "gpt-4o-mini"})
+        response = await rig.call("/provider/invoke", token=token, json={"text": "Hello", "generation_model": "gpt-4o-mini"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"result": "Synthetic answer", "model": "gpt-4o-mini", "file_type": "text",
                                            "total_tokens": None, "provider_request_id": None, "request_id": "req-invoke-1"})
@@ -122,7 +122,7 @@ class InvokeTests(RouteTestCase):
                                 max_response_bytes=LOCAL_LIMIT_PROFILE.max_response_body_bytes,
                                 transport=recorder.transport())
         rig = RouteRig(adapter=adapter)
-        response = await rig.call("/invoke", token=rig.token(), json={"text": "Hello", "generation_model": "gpt-4o-mini"})
+        response = await rig.call("/provider/invoke", token=rig.token(), json={"text": "Hello", "generation_model": "gpt-4o-mini"})
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual((body["result"], body["provider_request_id"]), ("Real adapter answer", "req_chat_9"))
@@ -136,7 +136,7 @@ class InvokeTests(RouteTestCase):
                  "expired": rig.key.token(NOW - 500), "wrong audience": rig.token(aud="someone-else")}
         for name, token in cases.items():
             with self.subTest(case=name):
-                response = await rig.call("/invoke", token=token, json={"text": "Hello", "generation_model": "gpt-4o-mini"})
+                response = await rig.call("/provider/invoke", token=token, json={"text": "Hello", "generation_model": "gpt-4o-mini"})
                 self.assertError(response, 401, ErrorCode.ACCESS_DENIED, *(t for t in [token] if t))
         self.assertEqual(rig.backend.resolve_requests(), [])
         self.assertEqual(rig.adapter.calls, [])
@@ -153,7 +153,7 @@ class InvokeTests(RouteTestCase):
             sent.append(message)
 
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
-                 "path": "/transcribe", "raw_path": b"/transcribe", "root_path": "", "query_string": b"",
+                 "path": "/provider/transcribe", "raw_path": b"/provider/transcribe", "root_path": "", "query_string": b"",
                  "headers": [(b"host", b"multimodal.test"), (b"authorization", b"Bearer forged.token.value"),
                              (b"content-type", b"multipart/form-data; boundary=x"), (b"content-length", b"10485760")],
                  "client": ("203.0.113.9", 4000), "server": ("multimodal.test", 80)}
@@ -164,18 +164,18 @@ class InvokeTests(RouteTestCase):
     async def test_model_outside_token_is_denied_and_unapproved_model_unsupported(self):
         rig = RouteRig()
         narrow = rig.token(targets=[dict(GENERATE)])
-        response = await rig.call("/invoke", token=narrow, json={"text": "Hi", "generation_model": "gpt-other"})
+        response = await rig.call("/provider/invoke", token=narrow, json={"text": "Hi", "generation_model": "gpt-other"})
         self.assertError(response, 403, ErrorCode.ACCESS_DENIED)
         wide = rig.token(targets=[dict(GENERATE), {"operation": "generate_text", "model": "gpt-unapproved"}])
-        response = await rig.call("/invoke", token=wide, json={"text": "Hi", "generation_model": "gpt-unapproved"})
+        response = await rig.call("/provider/invoke", token=wide, json={"text": "Hi", "generation_model": "gpt-unapproved"})
         self.assertError(response, 400, ErrorCode.UNSUPPORTED_OPERATION)
         self.assertEqual(rig.adapter.calls, [])
 
     async def test_replayed_token_is_refused(self):
         rig = RouteRig()
         token = rig.token()
-        first = await rig.call("/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
-        second = await rig.call("/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+        first = await rig.call("/provider/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+        second = await rig.call("/provider/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
         self.assertEqual(first.status_code, 200)
         self.assertError(second, 403, ErrorCode.ACCESS_DENIED)
         self.assertEqual(len(rig.backend.resolve_requests()), 1)
@@ -190,7 +190,7 @@ class InvokeTests(RouteTestCase):
                  "too large": dict(content=b"{" + b" " * (600 * 1024) + b"}", headers={"content-type": "application/json"})}
         for name, kwargs in cases.items():
             with self.subTest(case=name):
-                response = await rig.call("/invoke", token=rig.token(), **kwargs)
+                response = await rig.call("/provider/invoke", token=rig.token(), **kwargs)
                 self.assertError(response, 400, ErrorCode.INVALID_INPUT)
         self.assertEqual(rig.adapter.calls, [])
 
@@ -202,7 +202,7 @@ class InvokeTests(RouteTestCase):
                 rig = RouteRig()
                 rig.backend.resolve_status = status
                 rig.backend.resolve_body = {"error": f"version disabled {PROVIDER_KEY}"}
-                response = await rig.call("/invoke", token=rig.token(), json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+                response = await rig.call("/provider/invoke", token=rig.token(), json={"text": "Hi", "generation_model": "gpt-4o-mini"})
                 self.assertError(response, http_status, code)
                 self.assertEqual(rig.adapter.calls, [])
 
@@ -218,7 +218,7 @@ class TranscribeTests(RouteTestCase):
         rig = RouteRig()
         with mock.patch("python_multipart.multipart.tempfile.NamedTemporaryFile", side_effect=AssertionError("disk")), \
              mock.patch("starlette.formparsers.SpooledTemporaryFile", side_effect=AssertionError("disk")):
-            response = await rig.call("/transcribe", token=rig.token(), **self.multipart(text="Summarize"))
+            response = await rig.call("/provider/transcribe", token=rig.token(), **self.multipart(text="Summarize"))
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["file_type"], "audio")
         self.assertEqual([call.operation for call in rig.adapter.calls], ["transcribe_audio", "generate_text"])
@@ -228,7 +228,7 @@ class TranscribeTests(RouteTestCase):
         rig = RouteRig()
         big = b"\x01" * (2 * 1024 * 1024)  # larger than the framework's 1 MiB spool threshold
         with mock.patch("python_multipart.multipart.tempfile.NamedTemporaryFile", side_effect=AssertionError("disk")):
-            response = await rig.call("/transcribe", token=rig.token(), **self.multipart(audio=big))
+            response = await rig.call("/provider/transcribe", token=rig.token(), **self.multipart(audio=big))
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(rig.adapter.calls[0].audio_length, len(big))
 
@@ -244,11 +244,11 @@ class TranscribeTests(RouteTestCase):
         }
         for name, kwargs in cases.items():
             with self.subTest(case=name):
-                response = await rig.call("/transcribe", token=rig.token(), **kwargs)
+                response = await rig.call("/provider/transcribe", token=rig.token(), **kwargs)
                 self.assertError(response, 400, ErrorCode.INVALID_INPUT)
-        no_audio = await rig.call("/transcribe", token=rig.token(), data={"audio_format": "wav", "generation_model": "gpt-4o-mini"})
+        no_audio = await rig.call("/provider/transcribe", token=rig.token(), data={"audio_format": "wav", "generation_model": "gpt-4o-mini"})
         self.assertError(no_audio, 400, ErrorCode.INVALID_INPUT)
-        as_json = await rig.call("/transcribe", token=rig.token(), json={"audio": "AAAA"})
+        as_json = await rig.call("/provider/transcribe", token=rig.token(), json={"audio": "AAAA"})
         self.assertError(as_json, 400, ErrorCode.INVALID_INPUT)
         self.assertEqual(rig.adapter.calls, [])
 
@@ -258,7 +258,7 @@ class ValidateTests(RouteTestCase):
         rig = RouteRig()
         rig.backend.resolve_ok(state="pending")
         token = rig.token(kind="validate", targets=[dict(GENERATE)], jti="req-validate-1")
-        response = await rig.call("/validate", token=token, json={"operation": "generate_text", "model": "gpt-4o-mini"})
+        response = await rig.call("/provider/validate", token=token, json={"operation": "generate_text", "model": "gpt-4o-mini"})
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertEqual((body["status"], body["reason_code"], body["credential_version"], body["request_id"]),
@@ -268,10 +268,10 @@ class ValidateTests(RouteTestCase):
 
     async def test_invoke_token_cannot_validate_and_validate_token_cannot_invoke(self):
         rig = RouteRig()
-        response = await rig.call("/validate", token=rig.token(), json={"operation": "generate_text", "model": "gpt-4o-mini"})
+        response = await rig.call("/provider/validate", token=rig.token(), json={"operation": "generate_text", "model": "gpt-4o-mini"})
         self.assertError(response, 403, ErrorCode.ACCESS_DENIED)
         validate_token = rig.token(kind="validate", targets=[dict(GENERATE)])
-        response = await rig.call("/invoke", token=validate_token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+        response = await rig.call("/provider/invoke", token=validate_token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
         self.assertError(response, 403, ErrorCode.ACCESS_DENIED)
         self.assertEqual(rig.adapter.calls, [])
 
@@ -279,7 +279,7 @@ class ValidateTests(RouteTestCase):
 class ConfigurationAndLeakTests(RouteTestCase):
     async def test_unconfigured_routes_answer_503_without_reading_anything(self):
         rig = RouteRig(configured=False)
-        for path in ("/invoke", "/transcribe", "/validate"):
+        for path in ("/provider/invoke", "/provider/transcribe", "/provider/validate"):
             with self.subTest(path=path):
                 response = await rig.call(path, token=rig.token(), json={})
                 self.assertError(response, 503, ErrorCode.NOT_CONFIGURED)
@@ -293,7 +293,7 @@ class ConfigurationAndLeakTests(RouteTestCase):
             self.assertIsNone(provider_routes.build_from_environment(os.environ))
             transport = httpx.ASGITransport(app=main.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://multimodal.test") as client:
-                response = await client.post("/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
+                response = await client.post("/provider/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
                                              headers={"Authorization": "Bearer x.y.z"})
         self.assertError(response, 503, ErrorCode.NOT_CONFIGURED)
 
@@ -302,9 +302,9 @@ class ConfigurationAndLeakTests(RouteTestCase):
         token = rig.token()
         with self.assertLogs(level=logging.DEBUG) as captured:
             logging.getLogger("routes-test").debug("marker")
-            await rig.call("/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+            await rig.call("/provider/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
             rig.backend.resolve_status = 409
-            await rig.call("/invoke", token=rig.token(), json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+            await rig.call("/provider/invoke", token=rig.token(), json={"text": "Hi", "generation_model": "gpt-4o-mini"})
         joined = "\n".join(captured.output)
         for secret in (PROVIDER_KEY, SERVICE_SECRET, token):
             self.assertNotIn(secret, joined)
@@ -338,16 +338,16 @@ class ReviewFixRouteTests(RouteTestCase):
     async def test_reused_or_wrong_kind_token_is_refused_before_reading(self):
         rig = RouteRig()
         token = rig.token()
-        first = await rig.call("/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
+        first = await rig.call("/provider/invoke", token=token, json={"text": "Hi", "generation_model": "gpt-4o-mini"})
         self.assertEqual(first.status_code, 200)
-        self.assertEqual(await self.raw_post(rig, "/invoke", token), ([], 403))
+        self.assertEqual(await self.raw_post(rig, "/provider/invoke", token), ([], 403))
         validate_token = rig.token(kind="validate", targets=[dict(GENERATE)])
-        self.assertEqual(await self.raw_post(rig, "/transcribe", validate_token), ([], 403))
+        self.assertEqual(await self.raw_post(rig, "/provider/transcribe", validate_token), ([], 403))
         self.assertEqual(len(rig.backend.resolve_requests()), 1)
 
     async def test_deeply_nested_json_is_a_normal_400(self):
         rig = RouteRig()
-        response = await rig.call("/invoke", token=rig.token(), content=b"[" * 100_000,
+        response = await rig.call("/provider/invoke", token=rig.token(), content=b"[" * 100_000,
                                   headers={"content-type": "application/json"})
         self.assertError(response, 400, ErrorCode.INVALID_INPUT)
 
@@ -366,10 +366,10 @@ class ReviewFixRouteTests(RouteTestCase):
         app.include_router(create_router(lambda: live))
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://multimodal.test") as client:
-            first = asyncio.create_task(client.post("/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
+            first = asyncio.create_task(client.post("/provider/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
                                                     headers={"Authorization": f"Bearer {rig.token()}"}))
             await asyncio.wait_for(gate.entered.wait(), timeout=5)
-            second = await client.post("/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
+            second = await client.post("/provider/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
                                        headers={"Authorization": f"Bearer {rig.token()}"})
             gate.release.set()
             first_response = await first

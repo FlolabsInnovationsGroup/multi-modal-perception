@@ -1,4 +1,5 @@
-"""Credentialed provider routes: /invoke, /transcribe and /validate (T5.4).
+"""Credentialed provider routes: /provider/invoke, /provider/transcribe and /provider/validate
+(T5.4; moved under /provider/ in T5.7 so no other route can share their names).
 
 Each request must carry the backend's signed token as ``Authorization: Bearer``.
 The token is fully verified before the request body is read; the body is read
@@ -168,10 +169,14 @@ class _Authorized:
     binding: object
 
 
+# T5.7: the service key check skips exactly these three paths (api/service_auth.py).
+PREFIX = "/provider"
+
+
 def create_router(factory: Callable[[], Optional[LiveRoute]]) -> APIRouter:
     """Router for the credentialed routes, built around an explicit dependency factory."""
     live_state = _LazyLive(factory)
-    router = APIRouter()
+    router = APIRouter(prefix=PREFIX)
     in_flight = {"count": 0}
 
     def _denied() -> JSONResponse:

@@ -8,7 +8,9 @@ The consolidated V2 documentation incorporates Indra Araujo's review. The featur
 
 Start with [AGENTS](AGENTS.md), [CODEX](CODEX.md), the [docs index](docs/provider-integration/README.md), [feature PRD](docs/provider-integration/requirements.md), and [plan](docs/provider-integration/delivery-plan.md). The [Codex kickoff prompt](docs/provider-integration/codex-start-prompt.md) begins with task discovery and approval.
 
-Status 2026-11-18: the live connection (T5) is implemented and tested locally: `/invoke`, `/transcribe` and `/validate` accept only the FloBrain backend's signed ES256 token, fetch exactly the named key version from the backend, and answer 503 until the settings `FLOBRAIN_BACKEND_URL`, `MULTIMODAL_SERVICE_SECRET`, `CREDENTIAL_JWT_ISSUER`, `CREDENTIAL_JWT_AUDIENCE` and `PROVIDER_APPROVED_TARGETS` are provided (see the technical design). Nothing is deployed; staging needs HTTPS and private networking.
+Status 2026-12-08: the provider routes moved under `/provider/` (T5.7), because the speech feature merged on main uses `POST /transcribe` for its own route.
+
+Status 2026-11-18: the live connection (T5) is implemented and tested locally: `/provider/invoke`, `/provider/transcribe` and `/provider/validate` (named `/invoke`, `/transcribe` and `/validate` until T5.7) accept only the FloBrain backend's signed ES256 token, fetch exactly the named key version from the backend, and answer 503 until the settings `FLOBRAIN_BACKEND_URL`, `MULTIMODAL_SERVICE_SECRET`, `CREDENTIAL_JWT_ISSUER`, `CREDENTIAL_JWT_AUDIENCE` and `PROVIDER_APPROVED_TARGETS` are provided (see the technical design). Nothing is deployed; staging needs HTTPS and private networking.
 
 Earlier status 2026-10-23: the local provider-integration module (`services/provider_integration/`, tasks T2.1-T4.2) is implemented and tested offline with fakes and a mocked provider transport. It is **not connected to any route**, and M1 sign-off is pending. The actual [backend integration contract](docs/provider-integration/technical-design.md) (B1-B7) is unresolved, so live credential integration cannot start. Offline tests: `.venv\Scripts\python -m unittest discover -s tests/provider_integration -p "test_*.py" -v`.
 
@@ -18,11 +20,12 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 
 | Component | Current behavior |
 | --- | --- |
-| `main.py` | FastAPI setup; mounts health/process/OpenAI routers |
+| `main.py` | FastAPI setup; mounts health/process/OpenAI/speech/provider routers |
 | `api/health.py` | Health route |
 | `api/process.py`, `api/openAI.py` | Multipart text/audio processing; protected only by the short-term `MULTIMODAL_API_KEY` check below |
+| `api/speech.py` | Speech routes `POST /transcribe` (raw audio to text) and `POST /synthesize` (text to WAV); use the process-global `OPENAI_API_KEY`; protected by the short-term key check |
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
-| `api/provider_routes.py` | Provider-integration routes `/invoke`, `/transcribe`, `/validate`, verified by the backend's signed token |
+| `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
 | `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache, echo on generation failure |
 | `schemas.py` | Response requires `result`, `model`, and `file_type` |
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
@@ -34,11 +37,25 @@ Known risks: shared credential-bearing client, cross-request content cache, raw 
 
 ## Service authentication (short-term guard)
 
-Every route except `GET /health` and the provider routes `/invoke`, `/transcribe` and `/validate` requires `Authorization: Bearer <MULTIMODAL_API_KEY>`, including `/process`, `/openAI` and the `/docs`, `/redoc` and `/openapi.json` pages. The check runs before the request body is read, compares the key in constant time and never logs it. A missing or wrong key returns 401; if `MULTIMODAL_API_KEY` is not set or is shorter than 32 characters, the protected routes return 503 and nothing is let through. The provider routes verify the backend's own signed token instead.
+Every route except `GET /health` and the provider routes `/provider/invoke`, `/provider/transcribe` and `/provider/validate` requires `Authorization: Bearer <MULTIMODAL_API_KEY>`, including `/process`, `/openAI`, the speech routes `/transcribe` and `/synthesize`, and the `/docs`, `/redoc` and `/openapi.json` pages. The check runs before the request body is read, compares the key in constant time and never logs it. A missing or wrong key returns 401; if `MULTIMODAL_API_KEY` is not set or is shorter than 32 characters, the protected routes return 503 and nothing is let through. The provider routes verify the backend's own signed token instead. Only those three exact paths are skipped; tests check that no other route can share them and that no two routes share a method and path.
 
 This is a stopgap until the service runs on HTTPS in a private network: over plain HTTP the key can still be observed. Before deploying, the same value must be stored as a secret for this service and set as the backend's `MULTIMODAL_API_KEY`, or the backend's requests will be refused.
 
 Tests (offline, synthetic keys): `python -m unittest discover -s tests -p "test_service_auth.py"`
+
+## Speech routes
+
+Merged on main in #24, separate from the provider-integration feature (whose text-to-speech design is deferred). FloBrain can proxy these routes to CAIPO; both need the service key above.
+
+- **`POST /transcribe`** accepts raw audio bytes up to 25 MB and returns JSON such as `{"text": "..."}`. Set the matching media type for WAV, FLAC, MP3/MPEG, MP4/M4A, Ogg or WebM; an omitted type or `application/octet-stream` is treated as WAV. Empty or unreadable audio returns 422, oversized audio 413, unsupported media types 415.
+- **`POST /synthesize`** accepts JSON with a nonblank `text` field of up to 4,096 characters after trimming and returns 16 kHz mono 16-bit PCM `audio/wav`. Label playback in CAIPO as AI-generated speech.
+
+```text
+curl --fail-with-body http://localhost:8000/transcribe -H "Authorization: Bearer $MULTIMODAL_API_KEY" -H "Content-Type: audio/wav" --data-binary @sample.wav
+curl --fail-with-body http://localhost:8000/synthesize -H "Authorization: Bearer $MULTIMODAL_API_KEY" -H "Content-Type: application/json" --data '{"text":"Hello"}' --output speech.wav
+```
+
+`/synthesize` defaults to `gpt-4o-mini-tts`, which OpenAI shuts down on 2027-01-06 (see the [speech synthesis design](docs/provider-integration/speech-synthesis-design.md)); it needs a replacement before then.
 
 ## Local environment
 
@@ -61,7 +78,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Do not expose the unauthenticated prototype publicly. Processing routes may make external provider calls and incur cost; starting a server or reading this README is not approval to use real credentials.
 
-The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, and `OPENAI_SYSTEM_PROMPT`. Inspect source for current defaults; they are not a current model recommendation. The new feature must not fall back to the legacy environment key.
+The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, and `OPENAI_SYSTEM_PROMPT`. Inspect source for current defaults; they are not a current model recommendation. The new feature must not fall back to the legacy environment key.
 
 For new-feature local tests, use synthetic fakes and no real key. Do not paste keys into shell commands, files, CI variables, AI/chat, or fixtures. Staging key delivery awaits the approved backend contract.
 
