@@ -1,15 +1,15 @@
 """
 Multimodal Perception Microservice — main orchestration and API.
 
-Trigger: FastAPI POST /process with JSON body.
-Input/Output: Text (Pydantic models) for now; extensible for future multimodal (vLLM, etc.).
+Perception routes accept text and audio as form data.
+Standalone speech routes accept raw recordings or JSON text.
 """
 from fastapi import FastAPI
 import logging
 
 from dotenv import load_dotenv
 
-from api import health, openAI, process
+from api import health, openAI, process, speech
 from api.service_auth import ServiceKeyMiddleware
 
 logging.basicConfig(level=logging.INFO)
@@ -28,6 +28,7 @@ app.add_middleware(ServiceKeyMiddleware)
 app.include_router(health.router, tags=["System"])
 app.include_router(process.router, tags=["Perception"])
 app.include_router(openAI.router, tags=["OpenAI"])
+app.include_router(speech.router, tags=["Speech"])
 
 if __name__ == "__main__":
     import uvicorn
