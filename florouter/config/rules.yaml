@@ -1,0 +1,33 @@
+# FloRouter hard rules (FR-7 to FR-10).
+#
+# A hard rule removes models that may not serve a request. Rules run in this
+# order, before any model call. If they leave no model, FloRouter returns an
+# error that names the rule and calls nothing.
+#
+#   when:            always | has_image | private
+#   require_tag:     the model must carry this pool tag (see pool.yaml)
+#   require:         fits_context -> estimated input + requested output tokens
+#                    must fit the model's context window
+#   always_enforced: true -> the rule also holds when routing is skipped (an
+#                    explicit model name, the bypass switch) and on every
+#                    fallback to the default model
+#
+# Bump `version` on every change; it is written to each decision record.
+version: 1
+
+rules:
+  - id: private_local_only
+    description: Requests marked private go only to models tagged local.
+    when: private
+    require_tag: local
+    always_enforced: true
+
+  - id: vision_required
+    description: Requests with image input go only to vision-capable models.
+    when: has_image
+    require_tag: vision
+
+  - id: context_window
+    description: A request never goes to a model whose context window it exceeds.
+    when: always
+    require: fits_context
