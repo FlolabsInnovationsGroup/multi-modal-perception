@@ -69,18 +69,22 @@ def authenticate(request: Request) -> tuple[Optional[str], Optional[str], Option
 
 
 def resolve_mode(requested: Optional[str], policy: Policy) -> Optional[str]:
-    """The mode a request runs in: the one it names (any case), else the policy's. None if unknown."""
+    """The mode a request runs in: the one it names (any case, or an alias), else the policy's. None if unknown."""
     if not requested:
         return policy.mode
+    wanted = requested.lower()
+    for alias, target in policy.mode_aliases.items():
+        if alias.lower() == wanted:
+            return target
     for name in policy.mode_names:
-        if name.lower() == requested.lower():
+        if name.lower() == wanted:
             return name
     return None
 
 
 def invalid_mode(policy: Policy) -> JSONResponse:
     return openai_error(
-        400, f"Unknown routing mode. Valid modes: {', '.join(policy.mode_names)}.",
+        400, f"Unknown routing mode. Valid modes: {', '.join([*policy.mode_names, *policy.mode_aliases])}.",
         code="invalid_mode", param="metadata.mode",
     )
 
@@ -129,6 +133,10 @@ def _response_headers(
     headers["x-florouter-model"] = served or decision.model or ""
     headers["x-florouter-cause"] = decision.cause
     headers["x-florouter-request-id"] = request_id
+    # The label behind the choice, so a client (the /ui page) can show why.
+    for name, value in (("task-type", decision.task_type), ("difficulty", decision.difficulty)):
+        if value:
+            headers[f"x-florouter-{name}"] = value
     return headers
 
 
@@ -145,13 +153,15 @@ async def list_models(request: Request):
 
 @router.post("/v1/route/suggest")
 async def suggest_models(request: Request):
-    """Every pool model in the order the router would select it, with the reason. Calls no model.
+    """Every pool model in the order the router would select it in the requested mode, with the reason.
 
     Body: `task_type` (or `metadata.task_type`), optional `difficulty`, optional `mode` (or
-    `metadata.mode`), and optionally the request itself (`messages`, `metadata.private`,
-    images) so hard rules apply to it. The answer names the mode used.
+    `metadata.mode`), optional `limit` (return only the first N), and optionally the request
+    itself (`messages`, `metadata.private`, images) so hard rules apply to it. With messages
+    and no task_type, the router's classifier labels the request as it would in chat; that
+    is the only model call this endpoint makes. The answer names the mode and label used.
     """
-    _, _, error = authenticate(request)
+    caller_key, _, error = authenticate(request)
     if error:
         return error
     state = request.app.state.florouter
@@ -173,14 +183,32 @@ async def suggest_models(request: Request):
         return invalid_mode(config.policy)
     config = config.for_mode(mode)
     policy = config.policy
-    task =str(body.get("task_type") or meta.get("task_type") or "").strip().lower()
-    if not task:
-        return openai_error(400, "'task_type' is required.", code="missing_task_type")
-    difficulty = str(body.get("difficulty") or meta.get("difficulty") or policy.app_label_difficulty).strip().lower()
-    if difficulty not in policy.difficulties:
-        return openai_error(400, f"'difficulty' must be one of {policy.difficulties}.", code="invalid_difficulty")
+    limit = body.get("limit")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        return openai_error(400, "'limit' must be a positive integer.", code="invalid_limit", param="limit")
     feats = extract_features({**body, "model": AUTO}, policy.tokens)
-    return {"mode": mode, **rank_models(state.scores.table, config, task, difficulty, feats)}
+    task = str(body.get("task_type") or meta.get("task_type") or "").strip().lower()
+    label: dict[str, Any] = {"label_source": "app", "confidence": None}
+    if task:
+        difficulty = str(body.get("difficulty") or meta.get("difficulty") or policy.app_label_difficulty).strip().lower()
+        if difficulty not in policy.difficulties:
+            return openai_error(400, f"'difficulty' must be one of {policy.difficulties}.", code="invalid_difficulty")
+    elif isinstance(body.get("messages"), list):
+        # Label the prompt as chat would, so a UI can suggest models for typed text.
+        labelled, failure = await state.engine.label(feats, body["messages"], config, caller_key)
+        if failure:
+            return openai_error(
+                503, f"The classifier could not label this prompt ({failure}). Send 'task_type' instead.",
+                error_type="upstream_error", code="classifier_failed",
+            )
+        task, difficulty = labelled.task_type, labelled.difficulty
+        label = {"label_source": "classifier", "confidence": labelled.confidence}
+    else:
+        return openai_error(400, "'task_type' or 'messages' is required.", code="missing_task_type")
+    ranked = rank_models(state.scores.table, config, task, difficulty, feats)
+    if limit is not None:
+        ranked["suggestions"] = ranked["suggestions"][:limit]
+    return {"mode": mode, **label, **ranked}
 
 
 @router.post("/v1/chat/completions")

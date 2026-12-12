@@ -63,16 +63,17 @@ Routing never fails a request: any error inside steps 4 to 8 ends on the default
 | `metadata.task_type` | No | Skips the classifier; must be a name in `policy.yaml` `task_types` |
 | `metadata.difficulty` | No | Used with `task_type`; without it `app_label_difficulty` (default `hard`) applies |
 | `metadata.private` | No | Anything except an explicit false (`false`, `0`, `"no"`, `"off"`, empty) limits the request to `local` models |
-| `metadata.mode` | No | `balanced` or `eco`; an unknown name gets a 400 listing the valid ones |
+| `metadata.mode` | No | `eco`, `balanced` (alias `normal`) or `max`; an unknown name gets a 400 listing the valid ones |
 
-Response headers: `x-florouter-model` (the model that answered), `x-florouter-cause` (why), `x-florouter-request-id`. Causes: `routed`, `pinned`, `explicit`, `bypass`, `classifier_failed`, `unknown_task`, `no_passing_model`, plus `rule_refused` (a hard rule left no model) and `routing_error` (routing raised; default model used).
+Response headers: `x-florouter-model` (the model that answered), `x-florouter-cause` (why), `x-florouter-request-id`, and when a label was used `x-florouter-task-type` and `x-florouter-difficulty`. Causes: `routed`, `pinned`, `explicit`, `bypass`, `classifier_failed`, `unknown_task`, `no_passing_model`, plus `rule_refused` (a hard rule left no model) and `routing_error` (routing raised; default model used).
 
 Other endpoints:
 
 | Endpoint | Use |
 | --- | --- |
 | `GET /v1/models` | Lists `auto` and the pool (needs an app key) |
-| `POST /v1/route/suggest` | Every pool model in the order the router would pick it, with status and reason; calls no model. Body: `task_type` (required), optional `difficulty`, `mode`, and optionally `messages` and `metadata.private` so hard rules apply. Needs an app key |
+| `POST /v1/route/suggest` | Every pool model in the order the router would pick it in the requested mode, with status and reason. Body: `task_type` (or `messages` alone: the classifier labels the prompt as chat would, its only model call), optional `difficulty`, `mode`, `limit` (first N only), `metadata.private` so hard rules apply. The answer names `mode`, `task_type`, `difficulty`, `label_source`. Needs an app key |
+| `GET /ui` | A test page: prompt, Eco/Normal/Max slider, auto-pilot toggle (below). No external assets; the API key stays in the tab's sessionStorage |
 | `GET /health` | Liveness |
 | `GET /ready` | Config versions and errors, score-table state, LiteLLM reachability and version check, bypass, default model, modes, signals, decision-log counters, alert counts. `status` is `degraded` if LiteLLM is unreachable or banned, no score table is loaded, or the last config edit was invalid. Holds no secrets |
 
@@ -122,14 +123,17 @@ Policy keys that matter:
 
 ### Routing modes
 
-A mode overrides only the routing knobs `quality_bar`, `quality_bar_overrides` (replaced whole), `min_items`, `alt_task_rule`, `confidence_threshold`, `hard_threshold` (the classifier's) and `app_label_difficulty`. Hard rules, privacy and everything else are identical in every mode. The decision record logs the mode.
+The modes are the Eco | Normal | Max slider. A mode overrides only the routing knobs `quality_bar`, `quality_bar_overrides` (replaced whole), `min_items`, `alt_task_rule`, `confidence_threshold`, `hard_threshold` (the classifier's), `app_label_difficulty` and `pick` (`cheapest`: lowest cost among models that clear the bar, ties to the higher pass rate; `best`: highest pass rate, ties to the lower cost). Hard rules, privacy, staleness and everything else are identical in every mode. `mode_aliases` maps other names to a mode (`normal: balanced`). The decision record logs the mode.
 
 | Mode | Behaviour | Use it when |
 | --- | --- | --- |
-| `balanced` (default) | The base values in `policy.yaml` | Normal traffic, where a wrong answer costs more than a few cents |
+| `balanced` (default; "Normal") | The base values in `policy.yaml` | Normal traffic, where a wrong answer costs more than a few cents |
+| `max` | `pick: best`: the highest pass rate in the cell; the runner-up is the next highest | Work where the best answer matters more than cost |
 | `eco` | Bar 0.75, no per-task bars, thin benchmark rows trusted, second task type ignored, difficulty raised only when the classifier clearly says hard | Bulk, draft or low-stakes work: cheapest model that passes, accepting more under-served answers |
 
 Add a mode by adding an entry under `modes` in `policy.yaml`.
+
+**Auto-pilot** (a client pattern, shown on `GET /ui`). On: send the chat request with `model: "auto"` and `metadata.mode`; the router picks, and the response headers say which model and on what label. Off: call `/v1/route/suggest` with the prompt, the mode and `limit: 5`, show the five models with pass rate, cost and reason, and send the chat request to the one the user clicks (a named model skips routing; privacy rules still hold).
 
 ## The classifier
 

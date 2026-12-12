@@ -86,25 +86,33 @@ The response is the model's response, unchanged, plus two headers:
 | `metadata.task_type` | No | Skips the classifier |
 | `metadata.difficulty` | No | Used with `task_type`. Without it, `app_label_difficulty` applies |
 | `metadata.private` | No | Anything but an explicit false (`false`, `0`, `"no"`, `"off"`, empty) limits the request to models tagged `local` |
-| `metadata.mode` | No | Routing mode, e.g. `balanced` or `eco` (see below). Unknown names get a 400 listing the valid ones |
+| `metadata.mode` | No | Routing mode: `eco`, `balanced` (alias `normal`) or `max` (see below). Unknown names get a 400 listing the valid ones |
 
 Other endpoints: `GET /v1/models` (lists `auto` and the pool), `GET /health`,
 `GET /ready` (config versions, score-table state, LiteLLM version check, the routing modes, the effective classifier),
-`POST /v1/route/suggest` (every pool model in the order the router would pick it, with the
-reason; body `task_type`, optional `difficulty`, `mode` or `metadata.mode`, and optionally the
-request's `messages` and `metadata.private` so hard rules apply; calls no model).
+`POST /v1/route/suggest` (every pool model in the order the router would pick it in the requested
+mode, with the reason; body `task_type`, optional `difficulty`, `mode` or `metadata.mode`, `limit`,
+and optionally the request's `messages` and `metadata.private` so hard rules apply. With `messages`
+and no `task_type` the classifier labels the prompt as chat would; otherwise it calls no model),
+`GET /ui` (a test page: prompt, Eco/Normal/Max slider, auto-pilot on or off).
 
 ### Routing modes
 
 `policy.yaml` names a default `mode` and a `modes` map. Each mode overrides only routing knobs:
 `quality_bar`, `quality_bar_overrides` (replaced whole), `min_items`, `alt_task_rule`,
-`confidence_threshold`, `hard_threshold` (the classifier's) and `app_label_difficulty`. A request
+`confidence_threshold`, `hard_threshold` (the classifier's), `app_label_difficulty` and `pick`
+(`cheapest`, or `best`: highest pass rate among models that clear the bar, ties to the cheaper). A request
 picks a mode with `metadata.mode`; the effective policy is the base policy with that mode's
 overrides, for that request only. Hard rules, privacy and everything else are the same in every
 mode. The decision record logs `mode`. Shipped modes: `balanced` (the base values) and `eco`
 (bar 0.75, no per-task bars, thin benchmark rows trusted, second task type ignored, difficulty
 raised only when the classifier clearly says hard): the cheapest model that passes, accepting
-more under-served answers.
+more under-served answers; and `max` (`pick: best`: the best model for the cell, whatever it
+costs). `mode_aliases` maps `normal` to `balanced`, so the UI slider reads Eco | Normal | Max.
+
+Auto-pilot on `GET /ui`: on, the page sends `model: "auto"` with the mode and shows the routed
+answer and decision (model, task type, difficulty, why). Off, it shows the top 5 from
+`/v1/route/suggest` for the prompt and mode; clicking one sends the request to that model.
 
 Other routing settings added in round 1 and 2: `min_items` (rows measured on fewer items are not
 routable), `max_fallbacks`, `alt_task_rule` (`both`: a second plausible task type means the pick

@@ -1,5 +1,8 @@
 """Policy lookup: the cheapest routable model that passes the quality bar (FR-17, FR-18).
 
+With `pick: best` (the max mode) the lookup takes the highest pass rate among those
+models instead, still after the hard rules, staleness and min_items checks.
+
 The lookup reads FloBrain's scores. It is plain arithmetic over the score table,
 so adding or removing a model needs only a FloBrain run and a config change
 (NFR-11).
@@ -33,6 +36,17 @@ class LookupResult:
 def trusted(row: ScoreRow, policy: Policy, now: datetime) -> bool:
     """A row the router may act on: fresh, and measured on at least min_items items."""
     return now - row.tested_at <= timedelta(days=policy.staleness_days) and row.n_items >= policy.min_items
+
+
+def order_key(policy: Policy, cost: float, pass_rate: float, latency: float, model: str) -> tuple:
+    """Selection order among models that clear the bar, per the policy's `pick`.
+
+    cheapest: lowest cost, then higher pass rate. best: highest pass rate, then lower
+    cost. Then the faster model, then the name, so the order is always total.
+    """
+    if policy.pick == "best":
+        return (-pass_rate, cost, latency, model)
+    return (cost, -pass_rate, latency, model)
 
 
 def _passing(
@@ -101,8 +115,9 @@ def lookup(
     if not passing:
         return LookupResult(NO_PASSING_MODEL, detail=detail)
 
-    # Cheapest first. Ties go to the higher pass rate, then the faster model.
-    passing.sort(key=lambda r: (r.cost_per_request_usd, -r.pass_rate, r.latency_p50_ms, r.model))
+    # Cheapest first (ties: higher pass rate), or with pick "best" the highest pass rate
+    # first (ties: cheaper). Then the faster model.
+    passing.sort(key=lambda r: order_key(policy, r.cost_per_request_usd, r.pass_rate, r.latency_p50_ms, r.model))
     runner_up = passing[1].model if len(passing) > 1 else None
     return LookupResult(OK, chosen=passing[0].model, runner_up=runner_up, detail=detail)
 
@@ -122,7 +137,7 @@ def lookup_all_tasks(
     now = now or datetime.now(timezone.utc)
     tasks = sorted(table.tasks)
     bar = sum(policy.quality_bar_for(task) for task in tasks) / len(tasks)
-    candidates: list[tuple[float, float, float, str]] = []
+    candidates: list[tuple] = []
     for model in allowed:
         rows = [table.cell(task, difficulty).get(model) for task in tasks]
         if any(row is None or not trusted(row, policy, now) for row in rows):
@@ -131,12 +146,12 @@ def lookup_all_tasks(
         if mean >= bar:
             cost = sum(row.cost_per_request_usd for row in rows) / len(rows)
             latency = sum(row.latency_p50_ms for row in rows) / len(rows)
-            candidates.append((cost, -mean, latency, model))
+            candidates.append(order_key(policy, cost, mean, latency, model))
     if not candidates:
         return LookupResult(NO_PASSING_MODEL, detail="task_other_no_all_round_model")
     candidates.sort()
-    runner_up = candidates[1][3] if len(candidates) > 1 else None
-    return LookupResult(OK, chosen=candidates[0][3], runner_up=runner_up, detail="task_other_routed_on_all_tasks")
+    runner_up = candidates[1][-1] if len(candidates) > 1 else None
+    return LookupResult(OK, chosen=candidates[0][-1], runner_up=runner_up, detail="task_other_routed_on_all_tasks")
 
 
 def model_strength(table: ScoreTable, policy: Policy, now: Optional[datetime] = None) -> dict[str, float]:

@@ -219,6 +219,9 @@ class RequestsCfg(_Strict):
 
 
 AltTaskRule = Literal["both", "primary"]
+# How the lookup chooses among models that clear the bar: "cheapest" (then higher pass
+# rate) or "best" (highest pass rate, then cheaper).
+Pick = Literal["cheapest", "best"]
 
 
 class ModeCfg(_Strict):
@@ -236,6 +239,7 @@ class ModeCfg(_Strict):
     confidence_threshold: Optional[float] = Field(default=None, ge=0, le=1)
     hard_threshold: Optional[float] = Field(default=None, ge=0, le=1)  # classifier.hard_threshold
     app_label_difficulty: Optional[str] = None
+    pick: Optional[Pick] = None
 
     @model_validator(mode="after")
     def _bars(self) -> "ModeCfg":
@@ -252,6 +256,10 @@ class Policy(_Strict):
     # `modes`, the only mode is `mode` itself and it changes nothing.
     mode: str = Field(default="balanced", min_length=1)
     modes: dict[str, ModeCfg] = Field(default_factory=dict)
+    # Other names a request may use for a mode, e.g. {normal: balanced}.
+    mode_aliases: dict[str, str] = Field(default_factory=dict)
+    # Among models that clear the bar: "cheapest" or "best" (highest pass rate).
+    pick: Pick = "cheapest"
     default_model: str = Field(min_length=1)
     bypass: bool = False  # FR-21
     quality_bar: float = Field(ge=0, le=1)
@@ -298,6 +306,9 @@ class Policy(_Strict):
                 raise ValueError(f"quality_bar_overrides[{task!r}] must be between 0 and 1")
         if self.modes and self.mode not in self.modes:
             raise ValueError(f"mode {self.mode!r} is not one of modes {sorted(self.modes)}")
+        for alias, target in self.mode_aliases.items():
+            if target not in self.mode_names:
+                raise ValueError(f"mode_aliases[{alias!r}] names unknown mode {target!r}")
         for name, mode in self.modes.items():
             if mode.app_label_difficulty is not None and mode.app_label_difficulty not in self.difficulties:
                 raise ValueError(f"modes[{name!r}].app_label_difficulty must be one of difficulties")

@@ -293,7 +293,8 @@ class RoutingEngine:
                 return _fall_back(decision, allowed, policy, table)
             alt_task_type = (decision.classifier or {}).get("alt_task_type")
 
-        # Step 6: the cheapest allowed model that passes the quality bar, plus a runner-up.
+        # Step 6: the allowed model that passes the quality bar (cheapest, or with
+        # pick "best" the highest pass rate), plus a runner-up.
         route_labelled(decision, allowed, policy, table, alt_task_type=alt_task_type)
         if decision.cause == "routed" and feats.conversation_id:
             self.pins.set(
@@ -301,6 +302,17 @@ class RoutingEngine:
                 decision.task_type, decision.difficulty, policy.pinning.max_conversations,
             )
         return decision
+
+    async def label(
+        self, feats: RequestFeatures, messages: list, config: Config, caller_key: Optional[str]
+    ) -> tuple[Decision, Optional[str]]:
+        """Label a request the way decide() does (classifier, low-confidence rule), choosing no model.
+
+        Returns the labelled decision and a failure reason, or None.
+        """
+        decision = Decision(cause="routed")
+        failure = await self._classify(decision, feats, messages, config, caller_key)
+        return decision, failure
 
     async def _classify(
         self,

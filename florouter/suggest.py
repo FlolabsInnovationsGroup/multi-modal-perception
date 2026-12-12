@@ -14,7 +14,7 @@ from typing import Any, Optional
 from .config import Config
 from .engine import Decision, is_unlisted_other, plan_for_label
 from .features import RequestFeatures
-from .policy import UNKNOWN_TASK
+from .policy import UNKNOWN_TASK, order_key
 from .rules import apply_rules
 from .score_table import ScoreRow, ScoreTable
 
@@ -49,6 +49,12 @@ def _reason(status: str, position: int, row: Optional[ScoreRow], blocked_by: Opt
         return f"Measured on {row.n_items} items; the policy needs at least {config.policy.min_items}."
     if status == BELOW_BAR:
         return f"Pass rate {row.pass_rate:.0%} is under the quality bar of {bar:.0%}."
+    if config.policy.pick == "best":
+        if position == 1:
+            return "Highest pass rate among the models that clear the quality bar: the router's pick."
+        if position == 2:
+            return "Runner-up (ranked by pass rate, then cost), tried first if the pick fails."
+        return "Clears the quality bar; ranked after the models above by pass rate, then cost."
     if position == 1:
         return "Cheapest model that clears the quality bar: the router's pick."
     if position == 2:
@@ -66,8 +72,8 @@ def rank_models(
 ) -> dict[str, Any]:
     """Rank the whole pool for one task type and difficulty.
 
-    Eligible models come first, in the lookup's own order (cheapest, then higher pass
-    rate, then faster). Models that miss the bar follow, closest to it first, then
+    Eligible models come first, in the lookup's own order (policy `pick`: cheapest
+    then higher pass rate, or highest pass rate then cheaper; then faster). Models that miss the bar follow, closest to it first, then
     unscored ones, then models a hard rule removes.
     """
     now = now or datetime.now(timezone.utc)
@@ -87,7 +93,8 @@ def rank_models(
     def key(entry: dict[str, Any]) -> tuple:
         row: Optional[ScoreRow] = entry["row"]
         if entry["status"] == ELIGIBLE:
-            return (0, row.cost_per_request_usd, -row.pass_rate, row.latency_p50_ms, entry["spec"].name)
+            return (0, *order_key(config.policy, row.cost_per_request_usd, row.pass_rate,
+                                  row.latency_p50_ms, entry["spec"].name))
         rate = row.pass_rate if row is not None else -1.0
         return (order[entry["status"]], -rate, entry["spec"].name)
 
@@ -125,7 +132,7 @@ def rank_models(
 
 
 def _note(plan: Decision, table: ScoreTable, config: Config, task_type: str) -> Optional[str]:
-    """Why the pick is what it is, when it is not simply the cheapest model that passes."""
+    """Why the pick is what it is, when it is not simply the first model in selection order."""
     policy = config.policy
     if plan.refused:
         return plan.refusal
@@ -135,7 +142,8 @@ def _note(plan: Decision, table: ScoreTable, config: Config, task_type: str) -> 
         note = f"'{task_type}' fits no task type on the list, so the router would use the default model."
     elif plan.cause == "routed":
         if is_unlisted_other(task_type, policy):
-            return (f"'{task_type}' fits no task type on the list: the pick is the cheapest model whose mean "
+            which = "strongest" if policy.pick == "best" else "cheapest"
+            return (f"'{task_type}' fits no task type on the list: the pick is the {which} model whose mean "
                     "pass rate over every task at this difficulty meets the bar.")
         return None
     elif is_unlisted_other(task_type, policy):

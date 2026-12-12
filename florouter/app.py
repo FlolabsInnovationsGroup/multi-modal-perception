@@ -10,6 +10,7 @@ from typing import Any, Coroutine, Optional
 
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 
 from . import __version__
 from .alerts import Alerts
@@ -25,6 +26,8 @@ from .signals import SignalRunner
 from .upstream import Upstream
 
 logger = logging.getLogger(__name__)
+
+UI_PAGE = Path(__file__).parent / "ui" / "index.html"
 
 
 class AppState:
@@ -165,4 +168,10 @@ def create_app(
     app.state.florouter = state
     app.include_router(health.router, tags=["System"])
     app.include_router(chat.router, tags=["Routing"])
+
+    @app.get("/ui", include_in_schema=False)
+    async def ui() -> FileResponse:
+        """A small page to try the router: Eco | Normal | Max, auto-pilot or pick from the top 5."""
+        return FileResponse(UI_PAGE, media_type="text/html")
+
     return app

@@ -146,8 +146,10 @@ def test_shipped_policy_files_load_with_both_modes():
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
     config = load_config(root / "florouter" / "config")
-    assert config.policy.mode == "balanced" and set(config.policy.mode_names) == {"balanced", "eco"}
+    assert config.policy.mode == "balanced" and set(config.policy.mode_names) == {"balanced", "eco", "max"}
     assert config.for_mode("eco").policy.quality_bar == 0.75
+    assert config.for_mode("max").policy.pick == "best" and config.policy.pick == "cheapest"
+    assert config.policy.mode_aliases == {"normal": "balanced"}
 
 
 def test_demo_policy_file_loads_with_both_modes(tmp_path):

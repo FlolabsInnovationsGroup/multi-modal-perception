@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FloRouter</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1c1c1a; --muted: #5f5f5a; --line: #deddd8;
+    --accent: #1f5fbf; --accent-text: #ffffff; --ok: #1d7a46; --warn: #9a5b00; --err: #b3261e;
+    --radius: 8px; --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #a3a29c; --line: #3a3a37;
+      --accent: #6ea2f0; --accent-text: #10151d; --ok: #5cc98a; --warn: #e0a64a; --err: #f08a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  p.lead { margin: 0 0 24px; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+  label { font-weight: 600; display: block; margin-bottom: 6px; }
+  .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
+  textarea, input[type=text], input[type=password] {
+    width: 100%; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
+  }
+  textarea { min-height: 120px; resize: vertical; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-end; margin-top: 16px; }
+  .grow { flex: 1 1 220px; }
+  .slider input { width: 100%; accent-color: var(--accent); }
+  .ticks { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+  .ticks span.on { color: var(--text); font-weight: 600; }
+  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; margin: 0; }
+  .switch input { width: 40px; height: 22px; accent-color: var(--accent); margin: 0; }
+  button {
+    font: inherit; font-weight: 600; border-radius: 6px; padding: 9px 18px; cursor: pointer;
+    background: var(--accent); color: var(--accent-text); border: 1px solid var(--accent);
+  }
+  button.secondary { background: transparent; color: var(--accent); padding: 5px 12px; }
+  button:disabled { opacity: .55; cursor: progress; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  details .row { margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.model { font-family: var(--mono); font-size: 13px; word-break: break-all; }
+  .status { font-size: 12px; font-weight: 600; }
+  .status.eligible { color: var(--ok); } .status.other { color: var(--warn); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 16px; }
+  dt { color: var(--muted); } dd { margin: 0; font-family: var(--mono); font-size: 13px; word-break: break-all; }
+  .answer { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 12px; margin: 0; }
+  .error { color: var(--err); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>FloRouter</h1>
+  <p class="lead">Type a prompt, choose how hard the router should try, then let it pick a model or pick one yourself.</p>
+
+  <section aria-labelledby="ask-h">
+    <h2 id="ask-h" class="visually-hidden">Prompt</h2>
+    <form id="form">
+      <label for="prompt">Prompt</label>
+      <textarea id="prompt" required placeholder="Summarise this meeting note in three bullet points: ..."></textarea>
+
+      <div class="row">
+        <div class="grow slider">
+          <label for="mode">Mode <span class="hint">Eco: cheapest that passes a lower bar. Normal: cheapest that passes. Max: highest pass rate.</span></label>
+          <input id="mode" type="range" min="0" max="2" step="1" value="1" aria-valuetext="Normal">
+          <div class="ticks" aria-hidden="true"><span>Eco</span><span>Normal</span><span>Max</span></div>
+        </div>
+        <label class="switch" for="auto">
+          <input id="auto" type="checkbox" role="switch" checked>
+          Auto-pilot
+        </label>
+        <button id="send" type="submit">Send</button>
+      </div>
+
+      <details>
+        <summary>Connection</summary>
+        <div class="row">
+          <div class="grow">
+            <label for="key">FloRouter API key <span class="hint">only if auth is on; kept in this tab only</span></label>
+            <input id="key" type="password" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="grow">
+            <label for="app">App name <span class="hint">metadata.app; must match the key's app</span></label>
+            <input id="app" type="text" value="florouter-ui" spellcheck="false">
+          </div>
+        </div>
+      </details>
+    </form>
+  </section>
+
+  <section id="results" aria-live="polite" aria-labelledby="res-h">
+    <h2 id="res-h">Results</h2>
+    <div id="out"><p class="muted">Nothing yet. With auto-pilot on, the router picks the model and says why. With it off, you get its top 5 and choose.</p></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const MODES = [
+    { label: "Eco", value: "eco" },
+    { label: "Normal", value: "balanced" },
+    { label: "Max", value: "max" },
+  ];
+  const $ = (id) => document.getElementById(id);
+  const form = $("form"), prompt = $("prompt"), modeEl = $("mode"), auto = $("auto");
+  const send = $("send"), keyEl = $("key"), appEl = $("app"), out = $("out");
+  let lastSuggest = null; // the prompt the shown suggestions are for
+
+  keyEl.value = sessionStorage.getItem("florouter.key") || "";
+  appEl.value = sessionStorage.getItem("florouter.app") || appEl.value;
+  keyEl.addEventListener("change", () => sessionStorage.setItem("florouter.key", keyEl.value.trim()));
+  appEl.addEventListener("change", () => sessionStorage.setItem("florouter.app", appEl.value.trim()));
+
+  const mode = () => MODES[Number(modeEl.value)];
+  function showMode() {
+    modeEl.setAttribute("aria-valuetext", mode().label);
+    document.querySelectorAll(".ticks span").forEach((s, i) => s.classList.toggle("on", i === Number(modeEl.value)));
+  }
+  modeEl.addEventListener("input", showMode);
+  modeEl.addEventListener("change", () => {
+    if (!auto.checked && lastSuggest && lastSuggest === prompt.value) suggest();
+  });
+  showMode();
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    for (const c of children) node.append(c ?? "");
+    return node;
+  }
+  const pct = (x) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+  const usd = (x) => (x == null ? "–" : `$${x.toFixed(x < 0.01 ? 5 : 3)}`);
+  const messages = () => [{ role: "user", content: prompt.value }];
+
+  async function call(path, body) {
+    const headers = { "content-type": "application/json" };
+    const key = keyEl.value.trim();
+    if (key) headers.authorization = `Bearer ${key}`;
+    const res = await fetch(path, { method: "POST", headers, body: JSON.stringify(body) });
+    let data = null;
+    try { data = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    return { data, headers: res.headers };
+  }
+
+  function busy(on, text) {
+    send.disabled = on;
+    if (on) out.replaceChildren(el("p", { className: "muted" }, text));
+  }
+  function fail(err) { out.replaceChildren(el("p", { className: "error", role: "alert" }, err.message)); }
+
+  async function suggest() {
+    busy(true, "Ranking models…");
+    try {
+      const { data } = await call("/v1/route/suggest", {
+        messages: messages(), mode: mode().value, limit: 5,
+        metadata: { app: appEl.value.trim() },
+      });
+      lastSuggest = prompt.value;
+      renderSuggestions(data);
+    } catch (e) { fail(e); } finally { busy(false); }
+  }
+
+  function renderSuggestions(d) {
+    const table = el("table", {},
+      el("caption", { className: "visually-hidden" }, "Top suggested models"),
+      el("thead", {}, el("tr", {}, ...["#", "Model", "Pass rate", "Cost / request", "Why", ""].map((h) => el("th", { scope: "col" }, h)))));
+    const body = el("tbody");
+    for (const s of d.suggestions) {
+      const use = el("button", { type: "button", className: "secondary", disabled: s.status === "blocked" }, "Use");
+      use.setAttribute("aria-label", `Send to ${s.model}`);
+      use.addEventListener("click", () => chat(s.model));
+      const status = el("div", { className: `status ${s.status === "eligible" ? "eligible" : "other"}` }, s.status.replace("_", " "));
+      body.append(el("tr", {},
+        el("td", { className: "num" }, String(s.position)),
+        el("td", { className: "model" }, s.model),
+        el("td", { className: "num" }, pct(s.pass_rate)),
+        el("td", { className: "num" }, usd(s.cost_per_request_usd)),
+        el("td", {}, status, s.reason),
+        el("td", {}, use)));
+    }
+    table.append(body);
+    out.replaceChildren(
+      el("dl", {},
+        el("dt", {}, "Mode"), el("dd", {}, `${mode().label} (${d.mode})`),
+        el("dt", {}, "Task type"), el("dd", {}, d.task_type),
+        el("dt", {}, "Difficulty"), el("dd", {}, d.difficulty),
+        el("dt", {}, "Router's pick"), el("dd", {}, d.pick || "–")),
+      d.note ? el("p", { className: "muted" }, d.note) : "",
+      table);
+  }
+
+  async function chat(model) {
+    busy(true, model === "auto" ? "Routing and asking the model…" : `Asking ${model}…`);
+    try {
+      const { data, headers } = await call("/v1/chat/completions", {
+        model, messages: messages(), metadata: { app: appEl.value.trim(), mode: mode().value },
+      });
+      const chosen = headers.get("x-florouter-model") || data?.model || model;
+      const task = headers.get("x-florouter-task-type"), difficulty = headers.get("x-florouter-difficulty");
+      let why = model === "auto" ? `cause: ${headers.get("x-florouter-cause")}` : "You chose this model.";
+      if (model === "auto" && task && difficulty) {
+        // The reason, from the same ranking the router used. Calls no model.
+        try {
+          const { data: r } = await call("/v1/route/suggest", {
+            task_type: task, difficulty, mode: mode().value, messages: messages(),
+            metadata: { app: appEl.value.trim() },
+          });
+          const hit = r.suggestions.find((s) => s.model === chosen);
+          why = r.note || (hit ? `${hit.reason} Pass rate ${pct(hit.pass_rate)}, ${usd(hit.cost_per_request_usd)} per request.` : why);
+        } catch { /* keep the cause */ }
+      }
+      out.replaceChildren(
+        el("dl", {},
+          el("dt", {}, "Model"), el("dd", {}, chosen),
+          el("dt", {}, "Task type"), el("dd", {}, task || "–"),
+          el("dt", {}, "Difficulty"), el("dd", {}, difficulty || "–"),
+          el("dt", {}, "Mode"), el("dd", {}, mode().label),
+          el("dt", {}, "Why"), el("dd", {}, why)),
+        el("pre", { className: "answer" }, data?.choices?.[0]?.message?.content ?? JSON.stringify(data, null, 2)));
+    } catch (e) { fail(e); } finally { busy(false); }
+  }
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (!prompt.value.trim()) return prompt.focus();
+    auto.checked ? chat("auto") : suggest();
+  });
+})();
+</script>
+</body>
+</html>

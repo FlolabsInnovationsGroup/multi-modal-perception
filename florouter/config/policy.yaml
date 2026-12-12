@@ -6,7 +6,7 @@
 #
 # Numbers marked "proposed" are the SRS placeholders until FloLabs confirms them.
 # Bump `version` on every change; it is written to each decision record.
-version: 4
+version: 5
 
 # The model used whenever routing cannot decide. Must be listed in pool.yaml.
 default_model: groq/openai/gpt-oss-120b
@@ -39,14 +39,21 @@ other_task_route: default_model
 # Classifier confidence below this raises the difficulty one level (FR-15).
 confidence_threshold: 0.6    # proposed
 
-# Routing modes. A request picks one with metadata.mode (unknown names get a 400);
-# without it, `mode` applies. A mode overrides only routing knobs: quality_bar,
-# quality_bar_overrides (replaced whole), min_items, alt_task_rule,
-# confidence_threshold, hard_threshold (classifier) and app_label_difficulty.
-# Hard rules, privacy and everything else are identical in every mode.
+# Routing modes: the Eco | Normal | Max slider. A request picks one with metadata.mode
+# (unknown names get a 400); without it, `mode` applies. A mode overrides only routing
+# knobs: quality_bar, quality_bar_overrides (replaced whole), min_items, alt_task_rule,
+# confidence_threshold, hard_threshold (classifier), app_label_difficulty and pick.
+# Hard rules, privacy, staleness and everything else are identical in every mode.
+#
+# pick: among models that clear the bar, "cheapest" (ties: higher pass rate) or
+# "best" (highest pass rate; ties: cheaper).
+pick: cheapest
 mode: balanced
+mode_aliases: {normal: balanced}  # "Normal" on the slider
 modes:
   balanced: {}                  # the values in this file
+  max:                          # the best model for the cell, whatever it costs
+    pick: best
   eco:                          # cheapest model that passes; accepts more under-served answers
     quality_bar: 0.75           # a model right about 3 times in 4 is enough
     quality_bar_overrides: {}   # no task is held to a raised bar
