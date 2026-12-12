@@ -54,10 +54,3 @@ gpu_cloud_benchmark/run_comparison_started.txt
 .coverage
 htmlcov/
 .mypy_cache/
-
-# FloRouter and FloBench: local environments, runtime data and secrets
-.venv-florouter/
-.venv-litellm/
-florouter_data/
-deploy/florouter/.env
-demo/

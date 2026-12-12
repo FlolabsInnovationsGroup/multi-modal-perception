@@ -1,5 +1,0 @@
-# Used instead of the root .dockerignore when building florouter/Dockerfile.
-*
-!florouter
-florouter/**/__pycache__
-florouter/**/*.pyc
