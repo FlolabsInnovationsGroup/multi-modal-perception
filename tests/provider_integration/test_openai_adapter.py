@@ -250,7 +250,9 @@ class RequestShapeTests(AdapterTestCase):
             {"role": "system", "content": "Synthetic system prompt."},
             {"role": "user", "content": "Hello there"},
         ])
-        self.assertEqual((body["max_tokens"], body["temperature"], body["store"]), (256, 0.4, False))
+        self.assertEqual((body["max_completion_tokens"], body["temperature"], body["store"]), (256, 0.4, False))
+        self.assertEqual(body["reasoning_effort"], "none")  # T8.3: GPT-6 models reason by default
+        self.assertNotIn("max_tokens", body)  # deprecated in favour of max_completion_tokens
         self.assertIn(body.get("stream"), (False, None))
         self.assertNotIn("tools", body)
 

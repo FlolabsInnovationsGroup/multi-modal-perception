@@ -673,3 +673,18 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 | R-O4 | Hosting | FloRouter is not deployed anywhere; where and how is for infrastructure, after the first multimodal deploy |
 
 **Not affected.** Today's multimodal code, the first deploy and the backend fixes already requested. FloRouter's shadow-eval sampling stores prompt text, but only on `/v1/chat/completions`, which customer-key requests do not use under R-D1.
+
+## T8.3 model replacements — 2026-12-18
+
+**Sources.** Checked on 2026-12-18 (documentation only; no API call): [deprecations](https://developers.openai.com/api/docs/deprecations), [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna), [GPT-Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe), [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/), [Create speech](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create), [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning).
+
+**Findings.**
+
+- `gpt-4o-mini` shuts down 2027-01-14; the recommended replacement is `gpt-6-luna`, which supports Chat Completions, costs $0.10 / $0.50 per million input / output tokens and reasons by default (`medium`). `max_tokens` is deprecated in favour of `max_completion_tokens`.
+- `gpt-4o-mini-transcribe` shuts down 2027-02-26; `gpt-transcribe` supports the same `v1/audio/transcriptions` endpoint ($0.0045 per minute).
+- **The whole Speech API (`v1/audio/speech`) shuts down 2027-01-06**, not only `gpt-4o-mini-tts`. The replacement, `gpt-realtime-2.1-mini`, runs on the Realtime API, so `/synthesize` needs to be rebuilt; a model name change is not enough.
+- If nothing changed, the old chat code would not raise an error on 2027-01-14: it catches every exception and answers "Perception system temporarily unavailable. Echoing input: ..." with status 200.
+
+**Decision (Mani, 2026-12-18).** Approved chat model `gpt-6-luna` with reasoning switched off (`reasoning_effort` `none`, the closest match to `gpt-4o-mini`), and `max_completion_tokens`. Approved transcription model `gpt-transcribe`. These are the names for T8 (FloRouter writes `openai/gpt-6-luna`). Evidence in the delivery plan.
+
+**Open.** A real call to confirm `gpt-6-luna` accepts the settings (infrastructure, with the company key; never here). `/synthesize` before 2027-01-06: owner of the speech routes to decide. The server setting `PROVIDER_APPROVED_TARGETS` becomes `generate_text:gpt-6-luna,transcribe_audio:gpt-transcribe`.

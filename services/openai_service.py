@@ -12,9 +12,16 @@ from openai import AsyncOpenAI
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+# gpt-4o-mini shuts down on 2027-01-14; OpenAI's recommended replacement is gpt-6-luna
+# (deprecations page, checked 2026-12-18). gpt-6-luna reasons by default, which does not
+# go with `temperature`, so reasoning is switched off ("none"). Set OPENAI_REASONING_EFFORT
+# to an empty value only for a model that does not accept the setting.
+DEFAULT_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 MAX_TOKENS = int(os.getenv("OPENAI_MAX_TOKENS", "256"))
 TEMPERATURE = float(os.getenv("OPENAI_TEMPERATURE", "0.4"))
+REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "none").strip()
+# gpt-4o-mini-transcribe shuts down on 2027-02-26; gpt-transcribe uses the same endpoint.
+DEFAULT_TRANSCRIBE_MODEL = "gpt-transcribe"
 
 SYSTEM_PROMPT = os.getenv(
     "OPENAI_SYSTEM_PROMPT",
@@ -59,8 +66,7 @@ class UltraFastOpenAIService:
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": normalized},
                 ],
-                max_tokens=MAX_TOKENS,
-                temperature=TEMPERATURE,
+                **chat_limits(MAX_TOKENS, TEMPERATURE, REASONING_EFFORT),
             )
 
             content = (response.choices[0].message.content or "").strip()
@@ -89,7 +95,7 @@ class UltraFastOpenAIService:
         audio_stream.name = filename
 
         transcript = await self._client.audio.transcriptions.create(
-            model=os.getenv("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe"),
+            model=os.getenv("OPENAI_TRANSCRIBE_MODEL", DEFAULT_TRANSCRIBE_MODEL),
             file=audio_stream,
         )
         return (transcript.text or "").strip()
@@ -123,6 +129,18 @@ class UltraFastOpenAIService:
             user_message = normalized_text
 
         return await self.generate_response(user_message)
+
+
+def chat_limits(max_tokens: int, temperature: float, reasoning_effort: str) -> Dict[str, object]:
+    """Length, temperature and reasoning settings for a Chat Completions call.
+
+    `max_completion_tokens` replaces the deprecated `max_tokens`. An empty
+    `reasoning_effort` leaves the setting out, for models that do not accept it.
+    """
+    limits: Dict[str, object] = {"max_completion_tokens": max_tokens, "temperature": temperature}
+    if reasoning_effort:
+        limits["reasoning_effort"] = reasoning_effort
+    return limits
 
 
 def _normalize_speech_wav(audio: bytes) -> bytes:
