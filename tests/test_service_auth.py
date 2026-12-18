@@ -234,17 +234,29 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_token_verified_provider_routes_are_not_intercepted(self):
         """T5-D4, T5.7: /provider/invoke, /provider/transcribe and /provider/validate check the
-        backend's signed token themselves."""
+        backend's signed token themselves.
+
+        The password check answers {"detail": ...}; the provider routes answer the D-2 format
+        {"error_code", "message", "request_id"}. Without provider settings those routes reply
+        503 NOT_CONFIGURED, which proves the request reached the route, not the password check.
+        The old unprefixed names, and near-misses of the new ones, get no such pass.
+        """
         self.assertEqual(SELF_AUTHENTICATED_PATHS,
                          frozenset({"/provider/invoke", "/provider/transcribe", "/provider/validate"}))
-        for path in sorted(SELF_AUTHENTICATED_PATHS):
-            with self.subTest(path=path):
-                response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
-                self.assertNotIn(response.status_code, (401, 503), "the key check must pass these through")
-        for path in ("/process", "/invoke", "/transcribe", "/validate", "/provider/invoke/", "/provider"):
-            with self.subTest(path=path):
-                response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
-                self.assertRejected(response)
+        provider_env = ("FLOBRAIN_BACKEND_URL", "MULTIMODAL_SERVICE_SECRET", "CREDENTIAL_JWT_ISSUER",
+                        "CREDENTIAL_JWT_AUDIENCE", "PROVIDER_APPROVED_TARGETS")
+        for guard_configured in (True, False):
+            env = {k: v for k, v in os.environ.items() if k not in provider_env and (guard_configured or k != ENV_VAR)}
+            with self.subTest(password_configured=guard_configured), mock.patch.dict(os.environ, env, clear=True):
+                for path in sorted(SELF_AUTHENTICATED_PATHS):
+                    response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
+                    self.assertEqual(response.status_code, 503, path)
+                    self.assertEqual(response.json()["error_code"], "NOT_CONFIGURED", path)
+                    self.assertNotIn("detail", response.json())
+                for path in ("/process", "/invoke", "/validate", "/provider/invoke/", "/provider"):
+                    response = await self.post(path, headers={"Authorization": "Bearer signed.jwt.token"})
+                    self.assertRejected(response, status=401 if guard_configured else 503)
+                    self.assertIn("detail", response.json())
 
     def test_middleware_is_installed_on_the_app(self):
         self.assertIn(ServiceKeyMiddleware, [entry.cls for entry in main.app.user_middleware])
