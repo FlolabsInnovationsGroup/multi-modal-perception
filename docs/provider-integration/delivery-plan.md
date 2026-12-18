@@ -150,6 +150,17 @@ Local only, on `provider-integration-clean`. No route is registered, no real key
 | T3.3 | D-4 | Speech-synthesis design note: Realtime API approach, dependency needs, limits and tests. No code. **Deferred to future work by Mani on 2026-11-13; not part of this feature or its pull request. Draft kept: [speech synthesis design](speech-synthesis-design.md)** | Design note reviewed; any dependency change proposed separately |
 | P-1 | D-1 to D-6 | M2 interface proposal for Ofon: signed context claims, credential endpoint request and response, states, error mapping, limits. **Shared 2026-11-13; backend answered all of O-1 to O-11 on 2026-11-15 (review record). Clarifications C-1 to C-7 open** | Document shared by Mani; Ofon's dated answers recorded |
 
+### Card T8: connect FloRouter (decided 2026-12-18, not started)
+
+Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/suggest` for the model, then calls `/provider/invoke` with a token for exactly that model. The customer's key never reaches FloRouter or its LiteLLM proxy. Entry: the first multimodal deploy checked with FloBrain, the backend fixes already sent to Ofon done, and R-O1 to R-O4 decided. Each part needs its own approval.
+
+| Part | Owner | Work | Exit evidence |
+| --- | --- | --- | --- |
+| T8.1 | Ahsan | Add the approved OpenAI models to FloRouter's pool and FloBench scores; keep the `/v1/route/suggest` reply format stable and documented | FloBench scores for the added models; documented suggest request and reply |
+| T8.2 | Ofon | Backend flow for customer-key requests: suggest with `task_type`, keep the first permitted target, issue a token for it, call `/provider/invoke`; no silent retry on another model | Backend tests for each denial and for no fallback |
+| T8.3 | Mani | Multimodal: approved model list (also needed for the `gpt-4o-mini` shutdown on 2027-01-14) and the model name mapping | Adapter configuration tests; no route or security change |
+| T8.4 | All, then infrastructure | End-to-end test on staging with a test customer key; FloRouter hosting | Staging evidence recorded in the acceptance tests |
+
 ### T5.7 evidence — 2026-12-08 (provider routes under /provider/)
 
 | Item | Detail |

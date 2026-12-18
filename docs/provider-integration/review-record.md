@@ -653,3 +653,23 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Open before the key check is switched on.** The backend reported sending `Authorization: Bearer {MULTIMODAL_API_KEY}` on every `/process` call (2026-11-22). Whether it also does so on `/openAI` and the speech routes must be confirmed, and its value must match the secret Arsema created, or those calls will be refused.
 
 **Correction.** The delivery plan's 2026-11-20 entry said merging #22 deployed it to production. The deploy failed (it still targeted ECS); the service runs on EC2.
+
+## FloRouter connection approach — 2026-12-18
+
+**Context.** On 2026-12-18 Mani merged FloRouter and FloBench (#30, Ahsan) and then this feature (#31) into `main`, on purpose: the two are meant to work together. Both merges started the deploy workflow; both stopped at the AWS login (OIDC) step, so the EC2 server is unchanged (`d9730f8`). The two features sit side by side and are not connected: FloRouter chooses the model and sends every call through its LiteLLM proxy, which holds company keys; this feature fetches the exact customer or platform key for one request from the backend.
+
+**Decision (Mani, 2026-12-18).**
+
+- **R-D1. FloRouter picks, multimodal runs.** For a request on a customer's own key, the backend first asks FloRouter's existing `POST /v1/route/suggest` which model to use (no key involved), keeps the best suggestion that the credential's `permitted_targets` allow, issues a token for exactly that target and calls `/provider/invoke`. Platform-key requests may keep using FloRouter's `/v1/chat/completions`.
+- **Rejected: FloRouter executes with the customer's key.** The key would pass through FloRouter and the LiteLLM proxy (spend tracking and logging), and LiteLLM fallbacks would switch models without asking, against the security invariants in `AGENTS.md`.
+
+**Open before any work starts (to be decided by Mani with Ahsan and Ofon).**
+
+| ID | Question | Proposed answer |
+| --- | --- | --- |
+| R-O1 | Model overlap: FloRouter's pool has Groq, Cohere and Gemini models; this feature supports OpenAI only | Ahsan adds the approved OpenAI models to FloRouter's pool and scores them with FloBench; one agreed name mapping (`openai/<model>` in FloRouter, `<model>` here) |
+| R-O2 | `/v1/route/suggest` labels a prompt by sending it to the classifier, a company-paid model | For customer-key requests the backend sends `task_type` (and `difficulty`) instead of the messages, so no user text leaves for routing |
+| R-O3 | Fallbacks | No silent fallback for customer-key requests: a failed call returns an error; the backend may retry openly with a new token for another permitted target |
+| R-O4 | Hosting | FloRouter is not deployed anywhere; where and how is for infrastructure, after the first multimodal deploy |
+
+**Not affected.** Today's multimodal code, the first deploy and the backend fixes already requested. FloRouter's shadow-eval sampling stores prompt text, but only on `/v1/chat/completions`, which customer-key requests do not use under R-D1.
