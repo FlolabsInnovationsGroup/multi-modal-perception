@@ -15,3 +15,10 @@ htmlcov
 *.log
 README.md
 minicpm_test_case
+
+# FloRouter and FloBench are separate services with their own image
+# (florouter/Dockerfile); keep them out of the perception image.
+florouter
+flobench
+deploy
+docs/florouter

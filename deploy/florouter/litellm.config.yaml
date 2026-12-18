@@ -1,0 +1,61 @@
+# LiteLLM proxy config for FloRouter.
+#
+# Provider keys exist only here, read from this container's environment
+# (FR-3, NFR-7). FloRouter never sees them.
+#
+# Each provider is a wildcard route, so any of its models can be called by name
+# without listing it (FR-4): "openai/gpt-4o-mini", "anthropic/<model>", ...
+# A provider whose key is not set simply fails when called.
+#
+# LiteLLM's own Auto Router is not configured: it stays off (SRS constraints).
+# No router-level fallbacks are set either. FloRouter sends the fallback list
+# with each request, so only models the hard rules allow are ever tried.
+
+model_list:
+  - model_name: "openai/*"
+    litellm_params:
+      model: "openai/*"
+      api_key: os.environ/OPENAI_API_KEY
+
+  - model_name: "anthropic/*"
+    litellm_params:
+      model: "anthropic/*"
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: "gemini/*"
+    litellm_params:
+      model: "gemini/*"
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: "groq/*"
+    litellm_params:
+      model: "groq/*"
+      api_key: os.environ/GROQ_API_KEY
+
+  - model_name: "cohere_chat/*"
+    litellm_params:
+      model: "cohere_chat/*"
+      api_key: os.environ/COHERE_API_KEY
+
+  - model_name: "openrouter/*"
+    litellm_params:
+      model: "openrouter/*"
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  # Local models served by Ollama, e.g. "ollama_chat/qwen3:4b".
+  - model_name: "ollama_chat/*"
+    litellm_params:
+      model: "ollama_chat/*"
+      api_base: os.environ/OLLAMA_API_BASE
+
+general_settings:
+  # The key FloRouter (or an admin) presents. Per-app virtual keys with budgets
+  # (FR-6) are created against this key and need DATABASE_URL to be set.
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  # Drop request fields a provider does not support (for example logprobs on some
+  # hosted models) instead of failing the call.
+  drop_params: true
+  num_retries: 3
+  request_timeout: 600
