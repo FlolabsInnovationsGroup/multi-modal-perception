@@ -220,6 +220,19 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ---
 
+## FloRouter and FloBench (the AI router)
+
+FloRouter, called "the orchestrator" by the team, is a separate service in `florouter/`. Apps send an OpenAI-style chat request with `model: "auto"`. FloRouter applies hard rules, labels the task with a small classifier, picks the cheapest model whose benchmark score clears the quality bar, forwards the request through a LiteLLM proxy and returns the answer unchanged with `x-florouter-model` and `x-florouter-cause` headers. FloBench (`flobench/`) runs graded items against models and produces the score table the router reads. Built to the SRS "FloRouter, the FloLabs AI router" (14 Nov 2026); FR-n and NFR-n in the code refer to it.
+
+Start with the [FloRouter and FloBench guide](docs/florouter/README.md): architecture, the client API, config files and policy keys, routing modes (`balanced`, `eco`), switching the classifier between local Qwen on Ollama and an API model by environment variable, adding a provider or model, running FloBench with API keys or offline, and known limits.
+
+- Private requests (`metadata.private`) stay on models tagged `local`; provider keys live only in the LiteLLM proxy; the decision log holds no prompt text.
+- FloRouter has its own `florouter/requirements.txt`; the `requirements.txt` above is for the perception service only.
+- Offline tests use a fake LiteLLM and no key: `.venv-florouter\Scripts\python -m pytest tests/florouter tests/flobench -q`.
+- Run locally: fill in `deploy/florouter/.env` from `.env.example`, then `docker compose up --build` in `deploy/florouter/`, or start LiteLLM and `python -m uvicorn florouter.main:app --port 8080` as the guide describes. Creating the environment needs approval under AGENTS.
+
+Status: tested end to end on real providers (Groq, Cohere, Gemini) on 4 Dec 2026; nothing is deployed. The score table in `florouter/data/score_table.json` is measured by FloBench on 8 to 16 items per cell, so its pass rates are rough; see "Live test results" in the guide.
+
 ## Repository layout (relevant to the microservice)
 
 ```
