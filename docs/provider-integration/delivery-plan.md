@@ -159,7 +159,21 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | T8.1 | Mani (pool, contract), then Ahsan or Mani (scores) | Add the approved OpenAI models to FloRouter's pool and FloBench scores; keep the `/v1/route/suggest` reply format stable and documented. 2026-12-19: pool entry and contract done locally, R-O2 answered; scores open (company key and cost need approval) | FloBench scores for the added models; documented suggest request and reply |
 | T8.2 | Ofon | Backend flow for customer-key requests: suggest with `task_type`, keep the first permitted target, issue a token for it, call `/provider/invoke`; no silent retry on another model | Backend tests for each denial and for no fallback |
 | T8.3 | Mani | Multimodal: approved model list (also needed for the `gpt-4o-mini` shutdown on 2027-01-14) and the model name mapping | Adapter configuration tests; no route or security change |
+| T8.5 | Mani | Company-key `/synthesize` off the retired Speech API (2027-01-06) onto the Realtime API, same request and 16 kHz WAV reply. 2026-12-19: done locally | Offline tests with a fake Realtime connection; one real call before 2027-01-06 |
 | T8.4 | All, then infrastructure | End-to-end test on staging with a test customer key; FloRouter hosting | Staging evidence recorded in the acceptance tests |
+
+### T8.5 evidence — 2026-12-19 (`/synthesize` on the Realtime API)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T8.5, Mani, approved 2026-12-19 with the `websockets` dependency: keep the company-key `/synthesize` route working after OpenAI retires every `/v1/audio/speech` model on 2027-01-06. Local only: no push, no deployment, no real key, no API call |
+| Sources | OpenAI deprecations page, text-to-speech guide, `gpt-realtime-2.1-mini` model page, Realtime conversations and WebSocket guides (checked 2026-12-19); the installed SDK's own event types (OpenAI SDK 1.109.1) |
+| Change | `synthesize_speech` opens one Realtime connection per request (`gpt-realtime-2.1-mini`, overridable with `OPENAI_TTS_MODEL`; voice `alloy`, `OPENAI_TTS_VOICE`), asks for audio only (`audio/pcm`, 24 kHz) with fixed read-exactly instructions, sends the text, and collects audio until `response.done`. Limits: 45 seconds, 4 MiB of audio. Fails on an `error` event, a status other than `completed`, an early close, no audio, or a spoken transcript that shares less than half its words with the text in either direction (texts under three words are not checked; `OPENAI_TTS_READBACK_MIN_OVERLAP`). Audio is resampled to the same 16 kHz mono 16-bit WAV as before. The route returns the same 502 "Speech synthesis failed." and logs only a fixed reason word |
+| Dependency | `websockets==15.0.1` (the SDK's realtime extra needs `>=13,<16`; newest allowed, 2025-03-05; no OSV advisories, checked 2026-12-19) |
+| Files | `requirements.txt`, `services/openai_service.py`, `api/speech.py`; new test `tests/test_synthesize_realtime.py` (15 tests, fake connection built from the SDK's event types) |
+| Green | 15/15 new tests, 290 provider tests (7 skipped without PyYAML), 15/15 service key check, 2/2 old-route smoke tests, 7/7 model tests; the new tests and the key check also pass in a fresh install of `requirements.txt` |
+| Mutation | No read-back check: 2 failures. Text output allowed: 1. Error events ignored: 2. Response status not checked: 3. No size cap: 1. WebSocket errors not caught: 3 errors |
+| Not covered | A real call (needs a working company key; separate approval). How often the read-back check refuses good text, measured on that call. OpenAI does not state Realtime data retention (S-5). Customer-key synthesis stays deferred |
 
 ### T8 flow evidence — 2026-12-19 (FloRouter suggest to `/provider/invoke`, offline)
 

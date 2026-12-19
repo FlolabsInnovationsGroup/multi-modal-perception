@@ -1,5 +1,7 @@
 # Speech Synthesis Design (T3.3)
 
+**Update 2026-12-19:** the existing company-key `/synthesize` route (from #24) now uses option A below: one Realtime session per request, audio-only, read-back check, 16 kHz WAV as before (`services/openai_service.py`). S-1 approved (`websockets==15.0.1`); S-2 approved as a loose word-overlap check; S-3: voice stays `alloy`; S-4: the route's existing 16 kHz WAV; S-5 still open. Synthesis on a customer key (the contract additions below) stays deferred.
+
 Status: **deferred to future work (lead decision, 2026-11-13).** Not part of the provider-integration feature or its pull request. Kept as a draft so a future task can start from it; recheck the provider facts below before using it. No code, dependency, route or live call is approved by this note. Owner: Mani. Decision source: D-4 in the [review record](review-record.md).
 
 ## 1. Purpose and scope

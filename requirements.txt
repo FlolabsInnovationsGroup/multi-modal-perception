@@ -6,6 +6,10 @@ starlette==1.10.0
 uvicorn==0.54.0
 pydantic==2.14.2
 openai>=1.0.0,<2.0.0
+# Realtime API client for /synthesize (OpenAI retires its speech models 2027-01-06). The SDK's
+# realtime extra needs websockets>=13,<16; 15.0.1 is the newest allowed (2025-03-05, no OSV advisories,
+# checked 2026-12-19). Approved by Mani 2026-12-19.
+websockets==15.0.1
 python-dotenv==1.2.4
 python-multipart==0.0.33
 # Indirect FastAPI dependencies, pinned to releases at least two weeks old.
