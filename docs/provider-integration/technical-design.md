@@ -532,6 +532,35 @@ Local implementation of the P-1 contract as answered on 2026-11-15. Values the b
 
 **Coexistence with the short-term key check.** Branch `fix/service-key-guard` protects every other route with `MULTIMODAL_API_KEY`, including the speech routes, and skips exactly these three paths (T5-D4, T5-D5). Tests check that a skipped path is served only by `api/provider_routes.py` and that no two routes share a method and path.
 
+### FloRouter `/v1/route/suggest` contract (T8, written 2026-12-19)
+
+Written from FloRouter's code on `main` (`florouter/api/chat.py`, `florouter/suggest.py`), not from a separate specification. It is the interface the backend depends on under R-D1, so a change to any field below needs the backend owner and the lead to agree first (stability rule, lead, 2026-12-19).
+
+**Request.** `POST /v1/route/suggest`, header `Authorization: Bearer <FloRouter app key>` (a FloRouter key, never a provider key). JSON body:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `task_type` | Yes, for customer-key requests | One of `task_types` in `florouter/config/policy.yaml`, lower case. A value the score table does not know sends the pick to the default model |
+| `difficulty` | No | One of `difficulties` (`easy`, `hard`); default `app_label_difficulty` (`hard`). Anything else: 400 `invalid_difficulty` |
+| `mode` | No | A routing mode (`balanced` by default, `max`, ...). Unknown: 400 |
+| `limit` | No | Positive integer: return only the first N suggestions. Otherwise 400 `invalid_limit` |
+| `metadata.private` | No | When true, the hard rule `private_local_only` removes every model not tagged `local`. No pool model is `local` today, so every suggestion comes back `blocked` |
+| `messages` | **Never, for customer-key requests** | With `messages` and no `task_type`, FloRouter sends the text to its classifier, a company-paid model (R-O2). With `task_type` present no model is called |
+
+**Reply (200).** `mode`, `label_source` (`app` when `task_type` was sent), `confidence` (null), `task_type`, `difficulty`, `quality_bar`, `default_model`, `cause`, `pick`, `runner_up`, `note`, and `suggestions`: every pool model, each with `position`, `model` (LiteLLM name, for example `openai/gpt-6-luna`), `status` (`eligible`, `below_bar`, `thin`, `stale`, `not_scored` or `blocked`), `reason`, `pass_rate`, `n_items`, `cost_per_request_usd`, `latency_p50_ms`, `tested_at`, `tags` and `blocked_by`. Eligible models come first, in the order the router itself would pick them.
+
+**Errors.** 401 `missing_api_key` / `invalid_api_key`; 400 `invalid_json`, `invalid_metadata` (`metadata` not an object), `missing_task_type`, `invalid_difficulty`, `invalid_limit` or `invalid_mode`; 503 `classifier_failed` only when `messages` were sent instead of `task_type`. Error bodies use OpenAI's `{"error": {...}}` shape.
+
+**How the backend uses it (proposal for T8.2, not agreed).**
+
+1. Send `task_type` and `difficulty`. No messages. Whether a request the user marked private may use their own OpenAI key at all is the backend owner's decision; FloRouter would block every model for it today.
+2. Map each suggestion to this service's names: `openai/<model>` becomes `<model>`; models of other providers are skipped, since this feature runs OpenAI keys only.
+3. Keep the first suggestion with status `eligible` whose model is in the credential's `permitted_targets` for `generate_text`.
+4. If none is eligible (today `openai/gpt-6-luna` is `not_scored`), use the credential's approved default text model, `gpt-6-luna`. This choice is made before a token is issued and is logged, so it is not a silent switch.
+5. Issue the token for exactly that one target and call `/provider/invoke`. If FloRouter is unreachable or answers with an error, do step 4; never send the request to a FloRouter chat route with a customer key.
+
+**Not covered by suggest.** Hard rules that need the prompt (the context-window rule) cannot apply without messages; this service's own 64 KB limit still holds. FloRouter's chat route (`/v1/chat/completions`) forwards the client's `max_tokens` and no `reasoning_effort`, so a company-key request routed there to `openai/gpt-6-luna` would reason at OpenAI's default (`medium`), unlike this service (`none`).
+
 ### Handoff checklist
 
 - [ ] Lead and backend owner agree B1-B7 and exact schemas/transport.

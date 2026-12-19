@@ -107,7 +107,7 @@ def main() -> None:
     parser.add_argument("--base-url", default="http://localhost:8080")
     parser.add_argument("--key", required=True, help="an app key from FLOROUTER_APP_KEYS")
     parser.add_argument("--app", default="flobrain")
-    parser.add_argument("--explicit-model", default="openai/gpt-4o-mini")
+    parser.add_argument("--explicit-model", default="openai/gpt-6-luna")
     parser.add_argument("--timeout", type=float, default=120)
     args = parser.parse_args()
     sys.exit(Smoke(args.base_url, args.key, args.app, args.timeout).run(args.explicit_model))

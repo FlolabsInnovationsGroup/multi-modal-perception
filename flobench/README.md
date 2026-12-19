@@ -36,10 +36,10 @@ $PY -m flobench validate                                   # all flobench/items/
 $PY -m flobench validate flobench/items/qa.jsonl           # just some files
 
 # 2. plan + cost estimate from a 3-item probe per model (makes 3 real calls per model)
-$PY -m flobench estimate --models openai/gpt-4o-mini,anthropic/claude-haiku-4-5 --split dev
+$PY -m flobench estimate --models openai/gpt-6-luna,anthropic/claude-haiku-4-5 --split dev
 
 # 3. run (resumable: re-run the same command to continue; one result line per model/item/repeat)
-$PY -m flobench run --models openai/gpt-4o-mini,anthropic/claude-haiku-4-5 \
+$PY -m flobench run --models openai/gpt-6-luna,anthropic/claude-haiku-4-5 \
     --max-usd 5 --concurrency 4 --out flobench/runs/first
 #   options: --tasks qa,reasoning  --difficulties hard  --limit 8 (per cell)  --split dev|heldout|all
 #            --repeats 3  --retry-errors (redo lines that ended in a request or grader error)  --dry-run

@@ -156,10 +156,23 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 
 | Part | Owner | Work | Exit evidence |
 | --- | --- | --- | --- |
-| T8.1 | Ahsan | Add the approved OpenAI models to FloRouter's pool and FloBench scores; keep the `/v1/route/suggest` reply format stable and documented | FloBench scores for the added models; documented suggest request and reply |
+| T8.1 | Mani (pool, contract), then Ahsan or Mani (scores) | Add the approved OpenAI models to FloRouter's pool and FloBench scores; keep the `/v1/route/suggest` reply format stable and documented. 2026-12-19: pool entry and contract done locally, R-O2 answered; scores open (company key and cost need approval) | FloBench scores for the added models; documented suggest request and reply |
 | T8.2 | Ofon | Backend flow for customer-key requests: suggest with `task_type`, keep the first permitted target, issue a token for it, call `/provider/invoke`; no silent retry on another model | Backend tests for each denial and for no fallback |
 | T8.3 | Mani | Multimodal: approved model list (also needed for the `gpt-4o-mini` shutdown on 2027-01-14) and the model name mapping | Adapter configuration tests; no route or security change |
 | T8.4 | All, then infrastructure | End-to-end test on staging with a test customer key; FloRouter hosting | Staging evidence recorded in the acceptance tests |
+
+### T8.1 evidence — 2026-12-19 (FloRouter pool entry and suggest contract)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T8.1 parts that need no provider key, Mani, approved 2026-12-19. Local only: no push, no deployment, no real key, no API call |
+| Change | `florouter/config/pool.yaml` version 3: `openai/gpt-6-luna`, tag `vision`, context window 1,050,000, last in the list. Suggest contract in the technical design |
+| Source | OpenAI GPT-6 Luna model page, checked 2026-12-19: text and image input, text output, 1,050,000-token context window |
+| Files | `florouter/config/pool.yaml`; new test `tests/florouter/test_pool_openai.py` (2 tests, shipped config and score table) |
+| Green | 2/2 new tests; 1147 passed and 1 skipped (the LiteLLM contract test, which needs `LITELLM_CONTRACT_URL`) across `tests/florouter` and `tests/flobench`, in a temporary environment with `florouter/requirements.txt` (Python 3.12, fastapi 0.168.3, pydantic 2.14.4, PyYAML 6.0.5, pytest 9.2.0) |
+| Mutation | Removing Luna from the pool: 2 failures |
+| Judge | FloBench's judge moved from `openai/gpt-4o-mini` (shuts down 2027-01-14) to `openai/gpt-6.1-terra`: OpenAI's cheapest current text model other than Luna ($1 / $5 per million tokens), Chat Completions, accepts `reasoning_effort` `none`, no shutdown date listed (model pages, checked 2026-12-19). It is outside FloRouter's pool, so it never grades its own model. No item uses the judge today. Examples in `flobench/README.md`, `flobench/.env.example` and the FloRouter smoke tool's default model moved to `openai/gpt-6-luna`. New test `tests/flobench/test_shipped_judge.py`; 1148 passed and 1 skipped across both suites; setting the judge to Luna fails it |
+| Not covered | FloBench scores for Luna (needs the company key and spending, each step approved by the lead). Whether LiteLLM turns FloBench's `max_tokens` into `max_completion_tokens` for these OpenAI models is not checked |
 
 ### T8.3 evidence — 2026-12-18 (replacement models)
 

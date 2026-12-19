@@ -688,3 +688,13 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decision (Mani, 2026-12-18).** Approved chat model `gpt-6-luna` with reasoning switched off (`reasoning_effort` `none`, the closest match to `gpt-4o-mini`), and `max_completion_tokens`. Approved transcription model `gpt-transcribe`. These are the names for T8 (FloRouter writes `openai/gpt-6-luna`). Evidence in the delivery plan.
 
 **Open.** A real call to confirm `gpt-6-luna` accepts the settings (infrastructure, with the company key; never here). `/synthesize` before 2027-01-06: owner of the speech routes to decide. The server setting `PROVIDER_APPROVED_TARGETS` becomes `generate_text:gpt-6-luna,transcribe_audio:gpt-transcribe`.
+
+## T8.1 easy parts — 2026-12-19
+
+**Asked by the lead (2026-12-19):** do the parts of T8.1 that need no provider key, in this repository, instead of waiting for Ahsan.
+
+- **R-O2 is answered by the code.** `/v1/route/suggest` accepts `task_type` without `messages` and then calls no model (`florouter/api/chat.py`). Nothing to ask Ahsan.
+- **Suggest contract written down** in the technical design ("FloRouter `/v1/route/suggest` contract"), with a stability rule: changes need the backend owner and the lead to agree.
+- **R-O1, first half:** `openai/gpt-6-luna` added to `florouter/config/pool.yaml` (pool version 3), tagged `vision`, context window 1,050,000 (OpenAI model page, checked 2026-12-19), last in the list. It shows as `not_scored` and is never picked until FloBench scores it.
+- **R-O1, second half, open:** the FloBench run needs the company OpenAI key and costs money. Proposal: run it with `FLOBENCH_REASONING_EFFORT=none`, which is how this service calls the model, after an `estimate` and with a `--max-usd` cap, each step approved by the lead. The judge model (`openai/gpt-4o-mini`) must not be the model under test and shuts down on 2027-01-14.
+- **Judge replaced (lead, 2026-12-19):** `openai/gpt-6.1-terra`, run with `reasoning_effort` `none`; outside FloRouter's pool, so it never grades its own model. No FloBench item uses the judge yet.

@@ -18,7 +18,7 @@
 #   - name: ollama_chat/qwen3:4b-instruct-2507-q4_K_M
 #     tags: [local]
 #     context_window: 32768
-version: 2
+version: 3
 
 models:
   - name: groq/openai/gpt-oss-20b
@@ -44,3 +44,12 @@ models:
   - name: gemini/gemini-3.5-flash
     tags: [vision]
     context_window: 1048576
+
+  # Added 2026-12-19 (T8.1): OpenAI's replacement for gpt-4o-mini, for requests on a user's
+  # own OpenAI key (FloBrain asks /v1/route/suggest, then multi-modal's /provider/invoke runs
+  # it). Not routable until FloBench scores it (FR-5). Kept last, so it is never the
+  # fallback when the default model is blocked. Image input and the 1,050,000-token window:
+  # OpenAI's model page, checked 2026-12-19.
+  - name: openai/gpt-6-luna
+    tags: [vision]
+    context_window: 1050000
