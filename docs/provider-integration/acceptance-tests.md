@@ -375,6 +375,18 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### T8 flow evidence — 2026-12-19 (FloRouter suggest to `/provider/invoke`, offline)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | Local check that the two halves of R-D1 fit before the backend builds T8.2, Mani, approved 2026-12-19. Local only: no push, no deployment, no real key, no API call |
+| What runs | The real FloRouter app on a copy of its shipped pool, policy and score table; the real `/provider/invoke` route with the live token checker, credential reader and OpenAI adapter, against the simulated backend and a recorded provider transport. `FakeFloBrain` plays the backend's side exactly as the proposed T8.2 steps in the technical design; it is the contract, not FloBrain's code |
+| Files | New test `tests/provider_integration/test_florouter_flow.py` (7 tests). It skips where FloRouter's packages (PyYAML) are not installed next to this service's |
+| Covered | Today Luna is `not_scored`, so the backend uses its logged default `gpt-6-luna`; once scored, FloRouter's pick is used; a second OpenAI model is used only when the credential permits it; Groq's `groq/openai/gpt-oss-*` models are never treated as OpenAI models; a token for exactly the pick refuses a swapped model (403, no provider call) while a token naming two models lets the swap through, so exactly one target is the backend's job; FloRouter down or refusing the key falls back to the default; a private request gets no FloRouter pick today. In every case FloRouter called no model and stored none of the request text, and the provider saw the resolved key, the chosen model and `reasoning_effort` `none` |
+| Green | 7/7 new tests and 290/290 provider suite in a local environment with both sets of packages (the LiteLLM test environment: Python 3.12, fastapi 0.168.3, OpenAI SDK 3.74.1, PyYAML 6.0.5, PyJWT 2.15.1); 290 run with 7 skipped in the repository `.venv` (no PyYAML); 1148 passed and 1 skipped across `tests/florouter` and `tests/flobench` |
+| Mutation | Mapping any name containing `openai/` (so Groq's gpt-oss counts as OpenAI): 1 failure. Sending `messages` instead of `task_type`: 5 failures |
+| Not covered | FloBrain's real T8.2 code (Ofon). The combined run used the LiteLLM environment's package versions, not this service's pins (fastapi 0.162.0, OpenAI SDK 1.109.1); both suites pass on the pins separately |
+
 ### T8.1 evidence — 2026-12-19 (FloRouter pool entry and suggest contract)
 
 | Item | Detail |
