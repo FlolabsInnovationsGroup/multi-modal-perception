@@ -55,7 +55,7 @@ curl --fail-with-body http://localhost:8000/transcribe -H "Authorization: Bearer
 curl --fail-with-body http://localhost:8000/synthesize -H "Authorization: Bearer $MULTIMODAL_API_KEY" -H "Content-Type: application/json" --data '{"text":"Hello"}' --output speech.wav
 ```
 
-`/synthesize` defaults to `gpt-4o-mini-tts`, which OpenAI shuts down on 2027-01-06 (see the [speech synthesis design](docs/provider-integration/speech-synthesis-design.md)); it needs a replacement before then.
+`/synthesize` uses OpenAI's Speech API, which OpenAI shuts down entirely on 2027-01-06 (checked 2026-12-18); the replacement runs on the Realtime API, so the route needs to be rebuilt before then (see the [speech synthesis design](docs/provider-integration/speech-synthesis-design.md)).
 
 ## Local environment
 
@@ -78,7 +78,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Do not expose the unauthenticated prototype publicly. Processing routes may make external provider calls and incur cost; starting a server or reading this README is not approval to use real credentials.
 
-The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, and `OPENAI_SYSTEM_PROMPT`. Inspect source for current defaults; they are not a current model recommendation. The new feature must not fall back to the legacy environment key.
+The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, `OPENAI_REASONING_EFFORT` and `OPENAI_SYSTEM_PROMPT`. Since T8.3 (2026-12-18) the defaults are `gpt-6-luna` with `reasoning_effort` `none` for chat and `gpt-transcribe` for transcription, replacing models OpenAI shuts down on 2027-01-14 and 2027-02-26; set `OPENAI_REASONING_EFFORT` to an empty value only for a model that does not accept it. The new feature must not fall back to the legacy environment key.
 
 For new-feature local tests, use synthetic fakes and no real key. Do not paste keys into shell commands, files, CI variables, AI/chat, or fixtures. Staging key delivery awaits the approved backend contract.
 

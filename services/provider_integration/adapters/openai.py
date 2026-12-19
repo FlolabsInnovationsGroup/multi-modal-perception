@@ -81,6 +81,11 @@ TEXT_PROBE_PROMPT = "Reply with OK."
 TEXT_PROBE_MAX_TOKENS = 8
 AUDIO_PROBE_FILENAME = "input.wav"
 
+# T8.3 (2026-12-18): approved chat models are GPT-6 models that reason by default, which
+# does not go with `temperature`. Reasoning is switched off, and the length limit uses
+# `max_completion_tokens` (`max_tokens` is deprecated). Approved targets must accept both.
+CHAT_REASONING_EFFORT = "none"
+
 _REJECTION_CODES = frozenset({ErrorCode.CREDENTIAL_REJECTED, ErrorCode.CAPABILITY_DENIED})
 _VERBOSE_LOGGERS = ("openai", "httpx", "httpcore")
 _STRIPPED_HEADERS = ("OpenAI-Organization", "OpenAI-Project")
@@ -334,8 +339,9 @@ class OpenAISession:
         return await self._client.chat.completions.create(
             model=target.model,
             messages=messages,
-            max_tokens=max_tokens,
+            max_completion_tokens=max_tokens,
             temperature=temperature,
+            reasoning_effort=CHAT_REASONING_EFFORT,
             store=False,
             stream=False,
             timeout=timeout,

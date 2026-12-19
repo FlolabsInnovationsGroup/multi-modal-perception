@@ -86,7 +86,9 @@ class ProbeRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(recorder.requests), 1)
         body = json.loads(recorder.requests[0].content)
         self.assertEqual(body["messages"], [{"role": "user", "content": "Reply with OK."}])  # B5: no system prompt
-        self.assertEqual((body["max_tokens"], body["temperature"], body["store"]), (8, 0, False))
+        self.assertEqual((body["max_completion_tokens"], body["temperature"], body["store"]), (8, 0, False))
+        self.assertEqual(body["reasoning_effort"], "none")  # T8.3
+        self.assertNotIn("max_tokens", body)
         self.assertEqual(body["model"], "gpt-4o-mini")
 
     async def test_audio_probe_request(self):

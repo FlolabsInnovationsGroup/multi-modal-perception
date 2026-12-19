@@ -161,6 +161,18 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | T8.3 | Mani | Multimodal: approved model list (also needed for the `gpt-4o-mini` shutdown on 2027-01-14) and the model name mapping | Adapter configuration tests; no route or security change |
 | T8.4 | All, then infrastructure | End-to-end test on staging with a test customer key; FloRouter hosting | Staging evidence recorded in the acceptance tests |
 
+### T8.3 evidence — 2026-12-18 (replacement models)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T8.3, Mani, approved 2026-12-18: move the default chat and transcription models off the models OpenAI shuts down. Local only: no push, no deployment, no real key, no API call |
+| Sources | OpenAI deprecations page, GPT-6 Luna and GPT-Transcribe model pages, Chat Completions and Create speech references, reasoning guide; all checked 2026-12-18 |
+| Change | Old routes: default chat model `gpt-6-luna` (was `gpt-4o-mini`), default transcription model `gpt-transcribe` (was `gpt-4o-mini-transcribe`), `max_completion_tokens` instead of the deprecated `max_tokens`, and `reasoning_effort` `none` (new setting `OPENAI_REASONING_EFFORT`; empty leaves it out). Provider adapter: `max_completion_tokens` and `reasoning_effort` `none` on every chat call, probe included. Approved models stay deployment configuration (`PROVIDER_APPROVED_TARGETS`) |
+| Files | `services/openai_service.py`, `services/provider_integration/adapters/openai.py`, `services/provider_integration/live/config.py` (docstring example); tests `tests/test_openai_models.py` (new), `test_openai_adapter.py`, `test_openai_validation.py` |
+| Green | 7/7 new model tests, 283/283 provider suite, 15/15 service key check, 2/2 old-route smoke tests on Python 3.12.10; the same in a fresh install of `requirements.txt` (OpenAI SDK 1.109.1) |
+| Mutation | Putting `gpt-4o-mini` back as the chat default: 2 failures. Putting `max_tokens` back and removing `reasoning_effort` in the adapter: 2 errors |
+| Not covered | Whether `gpt-6-luna` accepts these exact settings needs one real call with the company key on the server or in staging (infrastructure). `/synthesize` is unchanged: OpenAI shuts down the whole Speech API on 2027-01-06 |
+
 ### T5.7 evidence — 2026-12-08 (provider routes under /provider/)
 
 | Item | Detail |

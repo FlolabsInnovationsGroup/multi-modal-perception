@@ -86,7 +86,7 @@ def _claim_text(value: object) -> Optional[str]:
 
 def parse_targets(value: object) -> Optional[FrozenSet[Target]]:
     """Parse ``operation:model`` pairs separated by commas, for example
-    ``generate_text:gpt-4o-mini,transcribe_audio:gpt-4o-mini-transcribe``."""
+    ``generate_text:gpt-6-luna,transcribe_audio:gpt-transcribe``."""
     if not isinstance(value, str) or not value.strip():
         return None
     targets = set()
