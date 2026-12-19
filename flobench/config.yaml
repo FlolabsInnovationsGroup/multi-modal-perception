@@ -6,8 +6,12 @@ litellm_base_url: http://localhost:4000
 api_key_env: LITELLM_API_KEY
 
 # The judge for rubric questions. It must differ from every model under test:
-# the judge grader refuses to grade a model's own answers.
-judge_model: openai/gpt-4o-mini
+# the judge grader refuses to grade a model's own answers. gpt-4o-mini shuts down on
+# 2027-01-14; gpt-6.1-terra is OpenAI's cheapest current text model other than
+# gpt-6-luna, which is under test (OpenAI model pages, checked 2026-12-19). It reasons
+# by default and the judge's answer budget is small (16 tokens per question + 32), so
+# run with reasoning_effort: none (FLOBENCH_REASONING_EFFORT=none), which it accepts.
+judge_model: openai/gpt-6.1-terra
 
 temperature: 0
 default_max_tokens: 800

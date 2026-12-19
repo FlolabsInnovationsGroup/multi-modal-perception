@@ -171,7 +171,8 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | Files | `florouter/config/pool.yaml`; new test `tests/florouter/test_pool_openai.py` (2 tests, shipped config and score table) |
 | Green | 2/2 new tests; 1147 passed and 1 skipped (the LiteLLM contract test, which needs `LITELLM_CONTRACT_URL`) across `tests/florouter` and `tests/flobench`, in a temporary environment with `florouter/requirements.txt` (Python 3.12, fastapi 0.168.3, pydantic 2.14.4, PyYAML 6.0.5, pytest 9.2.0) |
 | Mutation | Removing Luna from the pool: 2 failures |
-| Not covered | FloBench scores for Luna (needs the company key and spending, each step approved by the lead); a judge model to replace `openai/gpt-4o-mini` before 2027-01-14 |
+| Judge | FloBench's judge moved from `openai/gpt-4o-mini` (shuts down 2027-01-14) to `openai/gpt-6.1-terra`: OpenAI's cheapest current text model other than Luna ($1 / $5 per million tokens), Chat Completions, accepts `reasoning_effort` `none`, no shutdown date listed (model pages, checked 2026-12-19). It is outside FloRouter's pool, so it never grades its own model. No item uses the judge today. Examples in `flobench/README.md`, `flobench/.env.example` and the FloRouter smoke tool's default model moved to `openai/gpt-6-luna`. New test `tests/flobench/test_shipped_judge.py`; 1148 passed and 1 skipped across both suites; setting the judge to Luna fails it |
+| Not covered | FloBench scores for Luna (needs the company key and spending, each step approved by the lead). Whether LiteLLM turns FloBench's `max_tokens` into `max_completion_tokens` for these OpenAI models is not checked |
 
 ### T8.3 evidence — 2026-12-18 (replacement models)
 
