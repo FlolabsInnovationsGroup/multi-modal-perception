@@ -375,6 +375,19 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### T8.5 evidence — 2026-12-19 (`/synthesize` on the Realtime API)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T8.5, Mani, approved 2026-12-19 with the `websockets` dependency: keep the company-key `/synthesize` route working after OpenAI retires every `/v1/audio/speech` model on 2027-01-06. Local only: no push, no deployment, no real key, no API call |
+| Sources | OpenAI deprecations page, text-to-speech guide, `gpt-realtime-2.1-mini` model page, Realtime conversations and WebSocket guides (checked 2026-12-19); the installed SDK's own event types (OpenAI SDK 1.109.1) |
+| Change | `synthesize_speech` opens one Realtime connection per request (`gpt-realtime-2.1-mini`, overridable with `OPENAI_TTS_MODEL`; voice `alloy`, `OPENAI_TTS_VOICE`), asks for audio only (`audio/pcm`, 24 kHz) with fixed read-exactly instructions, sends the text, and collects audio until `response.done`. Limits: 45 seconds, 4 MiB of audio. Fails on an `error` event, a status other than `completed`, an early close, no audio, or a spoken transcript that shares less than half its words with the text in either direction (texts under three words are not checked; `OPENAI_TTS_READBACK_MIN_OVERLAP`). Audio is resampled to the same 16 kHz mono 16-bit WAV as before. The route returns the same 502 "Speech synthesis failed." and logs only a fixed reason word |
+| Dependency | `websockets==15.0.1` (the SDK's realtime extra needs `>=13,<16`; newest allowed, 2025-03-05; no OSV advisories, checked 2026-12-19) |
+| Files | `requirements.txt`, `services/openai_service.py`, `api/speech.py`; new test `tests/test_synthesize_realtime.py` (15 tests, fake connection built from the SDK's event types) |
+| Green | 15/15 new tests, 290 provider tests (7 skipped without PyYAML), 15/15 service key check, 2/2 old-route smoke tests, 7/7 model tests; the new tests and the key check also pass in a fresh install of `requirements.txt` |
+| Mutation | No read-back check: 2 failures. Text output allowed: 1. Error events ignored: 2. Response status not checked: 3. No size cap: 1. WebSocket errors not caught: 3 errors |
+| Not covered | A real call (needs a working company key; separate approval). How often the read-back check refuses good text, measured on that call. OpenAI does not state Realtime data retention (S-5). Customer-key synthesis stays deferred |
+
 ### T8 flow evidence — 2026-12-19 (FloRouter suggest to `/provider/invoke`, offline)
 
 | Item | Detail |

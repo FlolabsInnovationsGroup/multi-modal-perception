@@ -698,3 +698,13 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 - **R-O1, first half:** `openai/gpt-6-luna` added to `florouter/config/pool.yaml` (pool version 3), tagged `vision`, context window 1,050,000 (OpenAI model page, checked 2026-12-19), last in the list. It shows as `not_scored` and is never picked until FloBench scores it.
 - **R-O1, second half, open:** the FloBench run needs the company OpenAI key and costs money. Proposal: run it with `FLOBENCH_REASONING_EFFORT=none`, which is how this service calls the model, after an `estimate` and with a `--max-usd` cap, each step approved by the lead. The judge model (`openai/gpt-4o-mini`) must not be the model under test and shuts down on 2027-01-14.
 - **Judge replaced (lead, 2026-12-19):** `openai/gpt-6.1-terra`, run with `reasoning_effort` `none`; outside FloRouter's pool, so it never grades its own model. No FloBench item uses the judge yet.
+
+## T8.5 `/synthesize` on the Realtime API — 2026-12-19
+
+**Decided by the lead (2026-12-19):** rebuild the company-key `/synthesize` route on the Realtime API (option A of the speech synthesis design) rather than `gpt-audio-1.5` over Chat Completions, which is about three times the price and not OpenAI's named replacement.
+
+- **S-1 approved:** `websockets==15.0.1` added to `requirements.txt`.
+- **S-2 approved, loosened:** a word-overlap read-back check (half the words, both directions; texts under three words skipped), adjustable with `OPENAI_TTS_READBACK_MIN_OVERLAP`. A strict check would refuse "$5" spoken as "five dollars".
+- **S-3:** voice stays `alloy`, so FloBrain sounds the same; `marin` or `cedar` are OpenAI's recommendations if that changes.
+- **S-4:** the route's existing 16 kHz mono WAV.
+- **Open:** S-5 (OpenAI does not state Realtime data retention); one real call before 2027-01-06, with a working company key; the route's owner (ignatiusdork) to review. Customer-key synthesis stays deferred (D-4).

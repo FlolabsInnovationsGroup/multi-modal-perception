@@ -1,11 +1,10 @@
 import logging
-import wave
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from openai import APIError, BadRequestError
 
 from schemas import SynthesisInput, TranscriptionOutput
-from services.openai_service import get_ultra_fast_service
+from services.openai_service import SpeechSynthesisError, get_ultra_fast_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -90,7 +89,11 @@ async def synthesize(payload: SynthesisInput) -> Response:
 
     try:
         audio = await service.synthesize_speech(payload.text)
-    except (APIError, ValueError, EOFError, wave.Error) as exc:
+    except SpeechSynthesisError as exc:
+        # The reason is one of a fixed set of words; no text, audio or provider message.
+        logger.warning("Speech synthesis failed: %s", exc.reason)
+        raise HTTPException(502, "Speech synthesis failed.") from None
+    except (APIError, ValueError) as exc:
         logger.warning("Speech synthesis failed: %s", type(exc).__name__)
-        raise HTTPException(502, "Speech synthesis failed.") from exc
+        raise HTTPException(502, "Speech synthesis failed.") from None
     return Response(content=audio, media_type="audio/wav")
