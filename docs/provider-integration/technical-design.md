@@ -554,10 +554,12 @@ Written from FloRouter's code on `main` (`florouter/api/chat.py`, `florouter/sug
 **How the backend uses it (proposal for T8.2, not agreed).**
 
 1. Send `task_type` and `difficulty`. No messages. Whether a request the user marked private may use their own OpenAI key at all is the backend owner's decision; FloRouter would block every model for it today.
-2. Map each suggestion to this service's names: `openai/<model>` becomes `<model>`; models of other providers are skipped, since this feature runs OpenAI keys only.
+2. Map each suggestion to this service's names: a name that starts with `openai/` becomes `<model>`; every other name is skipped, since this feature runs OpenAI keys only. Match the prefix, not the text anywhere: `groq/openai/gpt-oss-120b` is a Groq model.
 3. Keep the first suggestion with status `eligible` whose model is in the credential's `permitted_targets` for `generate_text`.
 4. If none is eligible (today `openai/gpt-6-luna` is `not_scored`), use the credential's approved default text model, `gpt-6-luna`. This choice is made before a token is issued and is logged, so it is not a silent switch.
 5. Issue the token for exactly that one target and call `/provider/invoke`. If FloRouter is unreachable or answers with an error, do step 4; never send the request to a FloRouter chat route with a customer key.
+
+**Checked offline.** `tests/provider_integration/test_florouter_flow.py` runs these five steps against the real FloRouter app and this service's `/provider/invoke` (synthetic keys and tokens, 2026-12-19).
 
 **Not covered by suggest.** Hard rules that need the prompt (the context-window rule) cannot apply without messages; this service's own 64 KB limit still holds. FloRouter's chat route (`/v1/chat/completions`) forwards the client's `max_tokens` and no `reasoning_effort`, so a company-key request routed there to `openai/gpt-6-luna` would reason at OpenAI's default (`medium`), unlike this service (`none`).
 
