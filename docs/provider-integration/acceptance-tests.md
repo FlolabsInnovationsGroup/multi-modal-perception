@@ -375,6 +375,18 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### T8.1 evidence — 2026-12-19 (FloRouter pool entry and suggest contract)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | T8.1 parts that need no provider key, Mani, approved 2026-12-19. Local only: no push, no deployment, no real key, no API call |
+| Change | `florouter/config/pool.yaml` version 3: `openai/gpt-6-luna`, tag `vision`, context window 1,050,000, last in the list. Suggest contract in the technical design |
+| Source | OpenAI GPT-6 Luna model page, checked 2026-12-19: text and image input, text output, 1,050,000-token context window |
+| Files | `florouter/config/pool.yaml`; new test `tests/florouter/test_pool_openai.py` (2 tests, shipped config and score table) |
+| Green | 2/2 new tests; 1147 passed and 1 skipped (the LiteLLM contract test, which needs `LITELLM_CONTRACT_URL`) across `tests/florouter` and `tests/flobench`, in a temporary environment with `florouter/requirements.txt` (Python 3.12, fastapi 0.168.3, pydantic 2.14.4, PyYAML 6.0.5, pytest 9.2.0) |
+| Mutation | Removing Luna from the pool: 2 failures |
+| Not covered | FloBench scores for Luna (needs the company key and spending, each step approved by the lead); a judge model to replace `openai/gpt-4o-mini` before 2027-01-14 |
+
 ### T8.3 evidence — 2026-12-18 (replacement models)
 
 | Item | Detail |
