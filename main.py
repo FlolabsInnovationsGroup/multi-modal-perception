@@ -9,12 +9,14 @@ import logging
 
 from dotenv import load_dotenv
 
-from api import health, openAI, process, provider_routes, speech
-from api.service_auth import ServiceKeyMiddleware
+# Before the routes are imported: services/openai_service.py reads its settings
+# (OPENAI_MODEL, OPENAI_MAX_TOKENS, ...) when it is imported.
+load_dotenv()
+
+from api import health, openAI, process, provider_routes, speech  # noqa: E402
+from api.service_auth import ServiceKeyMiddleware  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
-
-load_dotenv()
 
 app = FastAPI(
     title="Multimodal Perception Microservice",

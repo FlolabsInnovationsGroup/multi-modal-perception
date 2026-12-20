@@ -708,3 +708,11 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 - **S-3:** voice stays `alloy`, so FloBrain sounds the same; `marin` or `cedar` are OpenAI's recommendations if that changes.
 - **S-4:** the route's existing 16 kHz mono WAV.
 - **Open:** S-5 (OpenAI does not state Realtime data retention); one real call before 2027-01-06, with a working company key; the route's owner (ignatiusdork) to review. Customer-key synthesis stays deferred (D-4).
+
+## Code review fixes — 2026-12-20
+
+**Decided by the lead (2026-12-20):** fix this service's findings from the code review of `main` (94c43d4) in one change: exact OpenAI SDK pin (`openai==1.109.1`), `.env` loaded first, chat failures logged by type, long `/synthesize` text spoken in parts, a read-back check that tolerates spoken numbers and scripts without spaces, and a 25 MB upload cap on `/process` and `/openAI`.
+
+- **Kept:** chat failures on the old routes still answer 200 with the echo text. Changing that to an error status changes what FloBrain receives, so it waits for the backend owner.
+- **Not accepted:** "`httpx` is missing" — the OpenAI SDK depends on it.
+- **Passed to owners:** FloRouter score staleness, compose keys and the FloRouter list (Ahsan); CI, rollback and a deeper health check (deploy workflow, Arsema).
