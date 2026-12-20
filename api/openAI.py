@@ -2,6 +2,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 import logging
 from typing import Optional
 from schemas import PerceptionOutput
+from api.speech import MAX_AUDIO_BYTES
 from services.openai_service import get_ultra_fast_service, DEFAULT_MODEL
 
 router = APIRouter()
@@ -17,7 +18,11 @@ async def openAI_data(
     Use OpenAI to generate a response.
     """
     if audio_file is not None:
-        audio_bytes = await audio_file.read()
+        # The same 25 MB cap as /transcribe (OpenAI's transcription limit): read at most one
+        # byte more than allowed, so an oversized upload is never held in memory whole.
+        audio_bytes = await audio_file.read(MAX_AUDIO_BYTES + 1)
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="Audio must be 25 MB or smaller.")
         audio_filename = audio_file.filename or "audio.wav"
     else:
         audio_bytes = b""

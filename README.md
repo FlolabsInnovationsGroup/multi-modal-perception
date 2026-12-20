@@ -55,7 +55,7 @@ curl --fail-with-body http://localhost:8000/transcribe -H "Authorization: Bearer
 curl --fail-with-body http://localhost:8000/synthesize -H "Authorization: Bearer $MULTIMODAL_API_KEY" -H "Content-Type: application/json" --data '{"text":"Hello"}' --output speech.wav
 ```
 
-`/synthesize` uses OpenAI's Speech API, which OpenAI shuts down entirely on 2027-01-06 (checked 2026-12-18); the replacement runs on the Realtime API, so the route needs to be rebuilt before then (see the [speech synthesis design](docs/provider-integration/speech-synthesis-design.md)).
+`/synthesize` uses OpenAI's Realtime API (`gpt-realtime-2.1-mini`), because OpenAI retires every Speech API model on 2027-01-06. It still returns 16 kHz mono WAV; text over 900 characters is spoken in parts split at sentence ends and joined (see the [speech synthesis design](docs/provider-integration/speech-synthesis-design.md)).
 
 ## Local environment
 

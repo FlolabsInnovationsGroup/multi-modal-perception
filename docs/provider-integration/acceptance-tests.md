@@ -375,6 +375,18 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### Review fixes evidence — 2026-12-20 (code review of main at 94c43d4)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | Fixes from the 2026-12-20 code review of `main` (94c43d4) that fall inside this service, Mani, approved 2026-12-20 together with the exact OpenAI SDK pin. Local only: no push, no deployment, no real key, no API call. FloRouter, FloBench and deploy workflow findings go to their owners |
+| Change | `openai==1.109.1` instead of `>=1.0.0,<2.0.0`, because the deploy's `pip install` keeps an installed version that already satisfies a range. `main.py` loads `.env` before importing the routes, which read their settings at import. A failed chat call on the old routes is logged with its error type only (never the input, answer or provider message); the reply to FloBrain is unchanged, because turning it into an error status changes the backend's contract. `/synthesize` speaks text over 900 characters in parts split at sentence ends (then spaces), one Realtime connection per part, in order, each part checked; any failed part fails the request, so the route's full 4,096 characters work within the per-part audio cap and timeout. The read-back check leaves digits and English number words out of the comparison and compares scripts written without spaces (Chinese, Japanese, Thai, Lao, Khmer) by character. `/process` and `/openAI` refuse audio over 25 MB with 413, the same cap as `/transcribe`, reading at most one byte over it. README line on `/synthesize` corrected |
+| Files | `requirements.txt`, `main.py`, `services/openai_service.py`, `api/process.py`, `api/openAI.py`, `README.md`; new test `tests/test_review_fixes.py` (12 tests) |
+| Green | 12/12 new tests, 290 provider tests (7 skipped without PyYAML), 15/15 service key check, 2/2 old-route smoke tests, 7/7 model tests, 15/15 `/synthesize` tests; `requirements.txt` installs with OpenAI SDK 1.109.1 in a fresh environment |
+| Mutation | `.env` loaded after the imports: 1 failure. No error log: 1. No splitting: 2. Numbers compared: 1. No per-character comparison: 1. No upload cap on `/process`: 1. SDK range instead of the pin: 1 |
+| Not reviewed as correct | "`httpx` missing from `requirements.txt`": the OpenAI SDK installs it (`httpx>=0.23.0,<1`), and fresh installs pass the tests |
+| Not covered | A real `/synthesize` call, now including a long text spoken in parts (needs a working company key; separate approval). Whether chat failures should return an error status instead of the echo (to agree with the backend owner). CI that runs these suites, deploy rollback, and a `/ready` check that calls OpenAI (deploy workflow owner) |
+
 ### T8.5 evidence — 2026-12-19 (`/synthesize` on the Realtime API)
 
 | Item | Detail |
