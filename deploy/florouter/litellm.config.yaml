@@ -12,6 +12,14 @@
 # with each request, so only models the hard rules allow are ever tried.
 
 model_list:
+
+  # MiniCPM-V 4.6, pending GPU environment
+  - model_name: "minicpm-v-4.6"
+    litellm_params:
+      model: "openai/openbmb/MiniCPM-V-4.6"
+      api_base: os.environ/MINICPM_BASE_URL
+      api_key: os.environ/MINICPM_API_KEY
+
   - model_name: "openai/*"
     litellm_params:
       model: "openai/*"
