@@ -43,6 +43,8 @@ This is a stopgap until the service runs on HTTPS in a private network: over pla
 
 Tests (offline, synthetic keys): `python -m unittest discover -s tests -p "test_service_auth.py"`
 
+All offline suites run on every pull request and on every push to `main` ([tests workflow](.github/workflows/tests.yml)). The deploy does not wait for them, so merge only when they are green.
+
 ## Speech routes
 
 Merged on main in #24, separate from the provider-integration feature (whose text-to-speech design is deferred). FloBrain can proxy these routes to CAIPO; both need the service key above.
