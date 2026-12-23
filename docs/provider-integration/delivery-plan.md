@@ -175,6 +175,16 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | Mutation | No read-back check: 2 failures. Text output allowed: 1. Error events ignored: 2. Response status not checked: 3. No size cap: 1. WebSocket errors not caught: 3 errors |
 | Not covered | A real call (needs a working company key; separate approval). How often the read-back check refuses good text, measured on that call. OpenAI does not state Realtime data retention (S-5). Customer-key synthesis stays deferred |
 
+### CI test workflow evidence — 2026-12-23 (`.github/workflows/tests.yml`)
+
+| Item | Detail |
+| --- | --- |
+| Scope | Run every offline suite on each pull request and on each push to `main`; approved by Mani on 2026-12-23. No secrets, no provider keys, no real API calls, read-only repository permission. The deploy workflow is not changed |
+| Jobs | Perception service: installs `requirements.txt` only, runs the provider suite and each `tests/test_*.py`, then adds `florouter/requirements.txt` and runs the FloRouter flow test, which otherwise skips itself. FloRouter and FloBench: one job each, in parallel. Python 3.12 |
+| Green, local | The workflow's own commands, taken from the file and run on Windows: 290 provider tests (7 skipped without PyYAML), then those 7 on the pinned versions with PyYAML added; 2, 7, 12, 15 and 15 in the five `tests/test_*.py` files; FloRouter 382 passed, 1 skipped; FloBench 766 passed |
+| Red | With one failing and one passing test file, the file loop runs both and exits 1 |
+| Not covered | The first run on GitHub, which is also the first on Linux. The LiteLLM contract test, which needs a running proxy. The deploy does not wait for these tests: both start on a push to `main`, so a pull request must be green before it is merged, and GitHub does not enforce that yet |
+
 ### T8.3 and T8.5 live check evidence — 2026-12-23 (chat, key validation, speech, transcription)
 
 | Item | Detail |

@@ -375,6 +375,16 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### CI test workflow evidence — 2026-12-23 (`.github/workflows/tests.yml`)
+
+| Item | Detail |
+| --- | --- |
+| Scope | Run every offline suite on each pull request and on each push to `main`; approved by Mani on 2026-12-23. No secrets, no provider keys, no real API calls, read-only repository permission. The deploy workflow is not changed |
+| Jobs | Perception service: installs `requirements.txt` only, runs the provider suite and each `tests/test_*.py`, then adds `florouter/requirements.txt` and runs the FloRouter flow test, which otherwise skips itself. FloRouter and FloBench: one job each, in parallel. Python 3.12 |
+| Green, local | The workflow's own commands, taken from the file and run on Windows: 290 provider tests (7 skipped without PyYAML), then those 7 on the pinned versions with PyYAML added; 2, 7, 12, 15 and 15 in the five `tests/test_*.py` files; FloRouter 382 passed, 1 skipped; FloBench 766 passed |
+| Red | With one failing and one passing test file, the file loop runs both and exits 1 |
+| Not covered | The first run on GitHub, which is also the first on Linux. The LiteLLM contract test, which needs a running proxy. The deploy does not wait for these tests: both start on a push to `main`, so a pull request must be green before it is merged, and GitHub does not enforce that yet |
+
 ### T8.3 and T8.5 live check evidence — 2026-12-23 (chat, key validation, speech, transcription)
 
 | Item | Detail |
