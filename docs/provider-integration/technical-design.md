@@ -356,7 +356,7 @@ Replaces the earlier all-platform broker flow. No AWS topology is selected.
 ### Current code
 
 Caller -> unauthenticated FastAPI route -> global OpenAI client/environment key -> provider.
-Generation also uses a prompt-only response cache and echoes input on failure. Both routes return result/model/file_type. This is a baseline to change, not a safe BYOK design.
+Generation also uses a prompt-only response cache and echoes input on failure. Both routes return result/model/file_type and, since 2026-12-25, total_tokens. This is a baseline to change, not a safe BYOK design.
 
 ### Target logical flow
 

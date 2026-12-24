@@ -375,6 +375,18 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### `total_tokens` in `/process` and `/openAI` evidence — 2026-12-25
+
+| Item | Detail |
+| --- | --- |
+| Scope | Both old routes return `total_tokens` again, which FloBrain records as usage. An added field; `result`, `model` and `file_type` are unchanged. Approved by Mani on 2026-12-25 after Ofon asked which fields to expect |
+| Cause | ignatiusdork added the field in 9dc2eca (2026-09-21). The merge of `main` into that branch the same day (6a45011) dropped it, so it never reached `main`. The service kept counting; the routes left the number out |
+| Change | New `PerceptionReply` in `schemas.py` with a required `total_tokens`, used by both routes. `PerceptionOutput` and the provider module's three-field projection (C4) are unchanged. 0 when the answer comes from the cache, OpenAI fails, or OpenAI reports no usage |
+| Files | `schemas.py`, `api/process.py`, `api/openAI.py`, `README.md`; tests in `tests/test_legacy_routes.py` and `tests/test_service_auth.py` |
+| Green | Old routes 3, service key 15, models 7, review fixes 12, `/synthesize` 15, provider integration 290 (7 skipped without PyYAML), FloRouter flow 7 |
+| Mutation | Each fails the old-route tests: field dropped in `/process`, dropped in `/openAI`, always 0, filtered out by the response model |
+| Not covered | The live server and FloBrain's own usage record. Audio transcription is not in the count; it never was |
+
 ### CI test workflow evidence — 2026-12-23 (`.github/workflows/tests.yml`)
 
 | Item | Detail |

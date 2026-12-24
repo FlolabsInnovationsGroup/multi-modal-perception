@@ -27,7 +27,7 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
 | `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache, echo on generation failure |
-| `schemas.py` | Response requires `result`, `model`, and `file_type` |
+| `schemas.py` | Response requires `result`, `model`, `file_type`, and `total_tokens` |
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
 | `docs/` | Current feature requirements, contracts, plan, tests, review record, and historical references |
 
