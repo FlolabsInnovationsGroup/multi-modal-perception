@@ -1,7 +1,7 @@
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 import logging
 from typing import Optional
-from schemas import PerceptionOutput
+from schemas import PerceptionReply
 from api.speech import MAX_AUDIO_BYTES
 from services.openai_service import get_ultra_fast_service, DEFAULT_MODEL
 
@@ -9,7 +9,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.post("/process", response_model=PerceptionOutput)
+@router.post("/process", response_model=PerceptionReply)
 async def process_data(
     text_input: Optional[str] = Form(None),
     audio_file: Optional[UploadFile] = File(None),
@@ -54,10 +54,11 @@ async def process_data(
             audio_filename=audio_filename,
         )
 
-        return PerceptionOutput(
+        return PerceptionReply(
             result=processed_string,
             model=DEFAULT_MODEL,
             file_type=file_type,
+            total_tokens=total_tokens,
         )
 
     except RuntimeError as config_error:

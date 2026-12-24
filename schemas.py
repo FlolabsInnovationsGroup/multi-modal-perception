@@ -21,8 +21,18 @@ class PerceptionInput(BaseModel):
 
 
 class PerceptionOutput(BaseModel):
-    """Expected response body from /process."""
+    """The answer itself. /process and /openAI return PerceptionReply, which adds usage."""
 
     result: str
     model: str
     file_type: Literal["text", "audio", "image", "video"]
+
+
+class PerceptionReply(PerceptionOutput):
+    """Response body of /process and /openAI.
+
+    FloBrain records total_tokens as usage. It has no default, so a route that forgets it
+    fails its tests instead of reporting 0.
+    """
+
+    total_tokens: int

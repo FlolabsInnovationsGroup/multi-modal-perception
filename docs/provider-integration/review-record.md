@@ -716,3 +716,9 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 - **Kept:** chat failures on the old routes still answer 200 with the echo text. Changing that to an error status changes what FloBrain receives, so it waits for the backend owner.
 - **Not accepted:** "`httpx` is missing" — the OpenAI SDK depends on it.
 - **Passed to owners:** FloRouter score staleness, compose keys and the FloRouter list (Ahsan); CI, rollback and a deeper health check (deploy workflow, Arsema).
+
+## `total_tokens` on the old routes — 2026-12-25
+
+**Decided by the lead (2026-12-25):** `/process` and `/openAI` return `total_tokens` next to `result`, `model` and `file_type`. The field was built in September and lost in a merge (6a45011), so FloBrain would have recorded 0 tokens for every chat.
+
+- **Correction:** the B6 check above says `main` returned `total_tokens`. The service counted it, but the reply never contained it.

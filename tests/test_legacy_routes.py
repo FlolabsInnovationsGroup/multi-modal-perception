@@ -12,6 +12,7 @@ Run from the repository root:
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import httpx
@@ -19,6 +20,7 @@ import httpx
 import main
 from api import openAI as openai_route
 from api import process as process_route
+from services.openai_service import UltraFastOpenAIService
 
 KEY = "test-service-key-redacted-0123456789abcdef"
 AUDIO = b"RIFF-synthetic" * 200_000  # about 2.8 MB, larger than the framework's 1 MiB spool size
@@ -52,12 +54,14 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=path, case="text"):
                 response = await self.request("POST", path, data={"text_input": "Hello"})
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(set(response.json()), {"result", "model", "file_type"})
+                self.assertEqual(set(response.json()), {"result", "model", "file_type", "total_tokens"})
+                self.assertEqual(response.json()["total_tokens"], 7)
                 self.assertEqual((response.json()["result"], response.json()["file_type"]), ("Synthetic answer", "text"))
             with self.subTest(path=path, case="text and audio"):
                 response = await self.request("POST", path, data={"text_input": "Summarize"},
                                               files={"audio_file": ("a.wav", AUDIO, "audio/wav")})
                 self.assertEqual((response.status_code, response.json()["file_type"]), (200, "audio"), response.text)
+                self.assertEqual(response.json()["total_tokens"], 7)
                 self.assertEqual(self.fake.calls[-1]["audio_bytes"], AUDIO)
                 self.assertEqual(self.fake.calls[-1]["audio_filename"], "a.wav")
             with self.subTest(path=path, case="audio only"):
@@ -68,6 +72,30 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.request("POST", path, data={})
                 self.assertEqual(response.status_code, 422, response.text)
                 self.assertEqual(response.json()["detail"], "Provide at least one of text_input or audio_file.")
+
+    async def test_total_tokens_is_what_openai_reported(self):
+        """Through the real service: its count on a new answer, 0 when nothing was used."""
+        create = mock.AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Synthetic answer"))],
+            usage=SimpleNamespace(total_tokens=123)))
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-provider-key-redacted"}):
+            service = UltraFastOpenAIService()
+        service._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        for path, route in (("/process", process_route), ("/openAI", openai_route)):
+            with mock.patch.object(route, "get_ultra_fast_service", return_value=service):
+                async def tokens(text):
+                    response = await self.request("POST", path, data={"text_input": text})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    return response.json()["total_tokens"]
+
+                with self.subTest(path=path, case="new answer"):
+                    self.assertEqual(await tokens(f"Hello {path}"), 123)
+                with self.subTest(path=path, case="answer from the cache"):
+                    self.assertEqual(await tokens(f"Hello {path}"), 0)
+                with self.subTest(path=path, case="OpenAI failed"):
+                    create.side_effect = RuntimeError("synthetic")
+                    self.assertEqual(await tokens(f"Fail {path}"), 0)
+                    create.side_effect = None
 
     async def test_health_docs_and_openapi(self):
         self.assertEqual((await self.request("GET", "/health")).json(), {"status": "healthy"})
