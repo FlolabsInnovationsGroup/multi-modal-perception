@@ -12,6 +12,17 @@
 # with each request, so only models the hard rules allow are ever tried.
 
 model_list:
+
+  # MiniCPM-V 4.6: disabled until the GPU server exists. Uncomment only when
+  # MINICPM_BASE_URL and MINICPM_API_KEY are both set. With them empty, LiteLLM
+  # 1.108.8 sends the request to api.openai.com with OPENAI_API_KEY; with only the
+  # key empty, it sends OPENAI_API_KEY to the MiniCPM server (PR #38 review).
+  # - model_name: "minicpm-v-4.6"
+  #   litellm_params:
+  #     model: "openai/openbmb/MiniCPM-V-4.6"
+  #     api_base: os.environ/MINICPM_BASE_URL
+  #     api_key: os.environ/MINICPM_API_KEY
+
   - model_name: "openai/*"
     litellm_params:
       model: "openai/*"

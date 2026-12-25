@@ -97,6 +97,8 @@ Start with the [FloRouter and FloBench guide](docs/florouter/README.md): archite
 
 Status: tested end to end on real providers (Groq, Cohere, Gemini) on 4 Dec 2026; nothing is deployed. The score table in `florouter/data/score_table.json` is measured by FloBench on 8 to 16 items per cell, so its pass rates are rough; see "Live test results" in the guide.
 
+**MiniCPM-V 4.6 (draft only):** The opt-in `POST /minicpm/invoke` bridge uses the service key to send text or embedded images through FloRouter to its LiteLLM model alias. It is separate from the customer-key `/provider/invoke` flow. See [MiniCPM bridge design and test instructions](docs/minicpm-florouter-bridge.md). No GPU inference or production deployment has been tested; the LiteLLM entry stays commented out until the MiniCPM server exists.
+
 ## Working with the team
 
 See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md), [test plan](docs/provider-integration/acceptance-tests.md), and [Discord announcement](docs/provider-integration/team-announcement.md).

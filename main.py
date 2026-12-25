@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 # (OPENAI_MODEL, OPENAI_MAX_TOKENS, ...) when it is imported.
 load_dotenv()
 
-from api import health, openAI, process, provider_routes, speech  # noqa: E402
+from api import health, minicpm_route, openAI, process, provider_routes, speech  # noqa: E402
 from api.service_auth import ServiceKeyMiddleware  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -37,6 +37,8 @@ app.include_router(speech.router, tags=["Speech"])
 # Each request needs the backend's signed token; without live settings they answer 503 and
 # never use a key.
 app.include_router(provider_routes.router, tags=["Provider integration"])
+# Opt-in MiniCPM route uses the existing service-key middleware, not BYOK.
+app.include_router(minicpm_route.router, tags=["MiniCPM (FloRouter)"])
 
 if __name__ == "__main__":
     import uvicorn

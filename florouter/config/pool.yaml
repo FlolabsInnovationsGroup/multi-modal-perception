@@ -18,9 +18,10 @@
 #   - name: ollama_chat/qwen3:4b-instruct-2507-q4_K_M
 #     tags: [local]
 #     context_window: 32768
-version: 3
+version: 4
 
 models:
+
   - name: groq/openai/gpt-oss-20b
     tags: []
     context_window: 131072
@@ -44,6 +45,12 @@ models:
   - name: gemini/gemini-3.5-flash
     tags: [vision]
     context_window: 1048576
+
+  # Endpoint pending, intentionally after existing vision models.
+  # Explicit selection works without FloBench scores; automatic routing waits for scores.
+  - name: minicpm-v-4.6
+    tags: [vision]
+    context_window: 8192
 
   # Added 2026-12-19 (T8.1): OpenAI's replacement for gpt-4o-mini, for requests on a user's
   # own OpenAI key (FloBrain asks /v1/route/suggest, then multi-modal's /provider/invoke runs
