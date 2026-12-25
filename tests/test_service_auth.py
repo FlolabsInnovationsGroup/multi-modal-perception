@@ -88,7 +88,8 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=path):
                 response = await self.post(path, headers={"Authorization": f"Bearer {SERVICE_KEY}"})
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json(), {"result": "Synthetic answer", "model": main_model(), "file_type": "text"})
+                self.assertEqual(response.json(), {"result": "Synthetic answer", "model": main_model(), "file_type": "text",
+                                                   "total_tokens": 7})
 
     async def test_scheme_is_case_insensitive(self):
         response = await self.post(headers={"Authorization": f"bearer {SERVICE_KEY}"})

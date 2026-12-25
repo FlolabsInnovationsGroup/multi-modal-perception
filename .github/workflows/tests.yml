@@ -1,0 +1,86 @@
+name: tests
+
+# Offline test suites. No secrets, no provider keys, no real API calls.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: Perception service
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            florouter/requirements.txt
+
+      # Only requirements.txt first, as on the server, so a missing package fails here.
+      - name: Install the service's packages
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Provider integration tests
+        run: python -m unittest discover -s tests/provider_integration -p "test_*.py"
+
+      # One file at a time: a single "test_*.py" run from tests/ would also pick up the
+      # FloRouter and FloBench suites, which need other packages. New files are included.
+      - name: Route, key check, model and speech tests
+        run: |
+          failed=0
+          for file in tests/test_*.py; do
+            echo "== $file"
+            python -m unittest discover -s tests -p "$(basename "$file")" || failed=1
+          done
+          exit $failed
+
+      # FloRouter's packages are added last. Without them this suite skips itself.
+      - name: FloRouter to /provider/invoke flow test
+        run: |
+          python -m pip install --disable-pip-version-check -r florouter/requirements.txt
+          python -c "import yaml, fastapi, openai, jwt"
+          python -m unittest discover -s tests/provider_integration -p "test_florouter_flow.py"
+
+  routing:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [florouter, flobench]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: florouter/requirements.txt
+
+      - name: Install the packages
+        run: python -m pip install --disable-pip-version-check -r florouter/requirements.txt
+
+      - name: Run the tests
+        run: python -m pytest tests/${{ matrix.suite }} -q -p no:cacheprovider

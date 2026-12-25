@@ -27,7 +27,7 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
 | `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache, echo on generation failure |
-| `schemas.py` | Response requires `result`, `model`, and `file_type` |
+| `schemas.py` | Response requires `result`, `model`, `file_type`, and `total_tokens` |
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
 | `docs/` | Current feature requirements, contracts, plan, tests, review record, and historical references |
 
@@ -42,6 +42,8 @@ Every route except `GET /health` and the provider routes `/provider/invoke`, `/p
 This is a stopgap until the service runs on HTTPS in a private network: over plain HTTP the key can still be observed. Before deploying, the same value must be stored as a secret for this service and set as the backend's `MULTIMODAL_API_KEY`, or the backend's requests will be refused.
 
 Tests (offline, synthetic keys): `python -m unittest discover -s tests -p "test_service_auth.py"`
+
+All offline suites run on every pull request and on every push to `main` ([tests workflow](.github/workflows/tests.yml)). The deploy does not wait for them, so merge only when they are green.
 
 ## Speech routes
 
