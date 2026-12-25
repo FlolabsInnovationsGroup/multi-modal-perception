@@ -50,7 +50,8 @@ async def invoke_minicpm(request: Request):
     try:
         body = json.loads(chunks)
         args = MiniCPMInput.model_validate(body)
-    except (ValueError, TypeError, ValidationError):
+    except (ValueError, TypeError, RecursionError, ValidationError):
+        # RecursionError: very deeply nested JSON must be a 422, not a 500.
         return _error(MiniCPMError("invalid_request", 422))
     try:
         settings = MiniCPMSettings.from_env(os.environ)

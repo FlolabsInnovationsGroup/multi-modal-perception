@@ -31,16 +31,16 @@ Only `text` is mandatory. For text-only requests omit `image_data_url`. The imag
 
 For text-only requests `file_type` is `text`. Errors are minimal allowlisted `{"error_code":"..."}` payloads; upstream bodies, keys, image contents, and exception details are not forwarded. No log or persistent cache is introduced by this bridge. The app's existing middleware rejects unauthorized callers **before reading** request bodies.
 
-The bridge forwards `stop_token_ids: [248044, 248046]`, documented for MiniCPM-V 4.6. Verify the **deployed, pinned LiteLLM version** preserves these vendor-specific fields; the mock does not prove how LiteLLM will transform them, particularly with `drop_params: true`.
+The bridge forwards `stop_token_ids: [248044, 248046]`, documented for MiniCPM-V 4.6. LiteLLM 1.108.8 keeps these fields (checked in the PR #38 review with fake keys and no internet).
 
 ## Configuration
 
 ### FloRouter and LiteLLM (separate deployment environment)
 
-- `deploy/florouter/litellm.config.yaml`: alias `minicpm-v-4.6`, upstream `openai/openbmb/MiniCPM-V-4.6`.
+- `deploy/florouter/litellm.config.yaml`: the `minicpm-v-4.6` entry (upstream `openai/openbmb/MiniCPM-V-4.6`) is **commented out** until the server exists. With `MINICPM_BASE_URL` and `MINICPM_API_KEY` empty, LiteLLM 1.108.8 sends the text and image to api.openai.com with `OPENAI_API_KEY`; with only the key empty, it sends `OPENAI_API_KEY` to the MiniCPM server. Uncomment it only when both values are set. Until then FloRouter requests for `minicpm-v-4.6` fail at LiteLLM instead of reaching anyone.
 - `MINICPM_BASE_URL`: MiniCPM inference server base URL, **including `/v1`**, e.g., `https://internal-model.example/v1`. This is unknown until hosting is decided.
 - `MINICPM_API_KEY`: key for the hosted MiniCPM API, in LiteLLM's secret store or environment.
-- `deploy/florouter/docker-compose.yml`: passes those two values to the LiteLLM container. Empty variables are placeholders only. **The proxy may reject incomplete model configuration**, so do not deploy until available, or have the deployment owner explicitly gate the model route.
+- `deploy/florouter/docker-compose.yml`: passes those two values to the LiteLLM container, with defaults that reach no one (`http://minicpm-not-configured.invalid/v1`, `not-configured`). These defaults only protect the Compose deployment; `run_litellm.py` reads the environment directly, so keep the entry commented out until both values are set.
 - `FLOROUTER_APP_KEYS`: include a new `multimodal` application and distinct secure app key (configured out-of-band). Do not put keys in source.
 
 ### Multi-modal Perception service environment
@@ -59,21 +59,21 @@ Plain HTTP is rejected for public hosts by the bridge. **Use HTTPS and private n
 ## Local tests (synthetic, offline)
 
 ```bash
-python -m pytest tests/test_minicpm_bridge.py -q
-python -m pytest tests/florouter tests/test_minicpm_bridge.py -q
+python -m pytest tests/florouter/test_minicpm_bridge.py -q
+python -m pytest -q
 ```
 
 The tests run the real Multi-modal Perception bridge and the real FloRouter app, substituting a mocked LiteLLM HTTP transport. They prove text/image JSON forwarding, explicit-model selection without fallbacks, service-key denial, private-model refusal, input limits, sanitized errors and response validation. The fake LiteLLM is **not** real LiteLLM or MiniCPM.
 
-The full `/provider/invoke` regression suite requires the repository's pinned OpenAI SDK and other dependencies. The sandbox used to prepare this ZIP lacked the OpenAI SDK; no dependencies were installed and no real API calls were made. Run the pinned full suite in the team's approved environment before merging.
+The full `/provider/invoke` regression suite needs the repository's pinned requirements (Python 3.11/3.12, including the OpenAI SDK). Run it before merging: `python -m unittest discover -s tests/provider_integration -p "test_*.py"`.
 
 ## Completion gates
 
 1. Review new endpoint and company-key authorization with the relevant backend/lead owners. This is **not** an approved replacement of T8.2 customer-key flow.
 2. Confirm LiteLLM config startup with the selected inference endpoint, served model name, authentication and context limit.
-3. Confirm vLLM receives image input and stop token IDs after **both** FloRouter and LiteLLM, and does not redirect or fall back silently.
+3. Uncomment the LiteLLM entry only with both MiniCPM values set, then confirm vLLM receives the image input after **both** FloRouter and LiteLLM and does not redirect or fall back silently. (Stop token IDs are confirmed kept by LiteLLM 1.108.8.)
 4. Run the repository's complete pinned tests and security suite in a supported Python 3.11/3.12 environment.
-5. Open a draft PR, **DO NOT MERGE UNTIL GPU ENVIRONMENT IS CHOSEN**. Opening a PR, deploying or modifying secrets requires explicit authorization under `AGENTS.md`.
+5. Draft PR #38, **DO NOT MERGE UNTIL GPU ENVIRONMENT IS CHOSEN**. Deploying or modifying secrets requires explicit authorization under `AGENTS.md`.
 6. Once hosted, make one real request through Multi-modal Perception → FloRouter → LiteLLM → MiniCPM and record the model ID, answer and errors without exposing private data or secrets.
 
 ### Primary references

@@ -24,7 +24,7 @@ from services.minicpm_florouter import (
     MODEL_ALIAS, STOP_TOKEN_IDS, MiniCPMClient,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SERVICE_KEY = "test-multimodal-service-key-abcdef123456789"
 ROUTER_KEY = "test-flo-router-app-key-abcdefgh123456789"
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"synthetic-png-payload"
@@ -155,6 +155,16 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(body=body):
                 response = await self.send(body)
                 self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.model_calls(), [])
+
+    async def test_deeply_nested_json_is_422_not_500(self):
+        body = b'{"text": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+        headers = {"authorization": f"Bearer {SERVICE_KEY}", "content-type": "application/json"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.multimodal),
+                                     base_url="http://multimodal.test") as client:
+            response = await client.post("/minicpm/invoke", content=body, headers=headers)
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json(), {"error_code": "invalid_request"})
         self.assertEqual(self.model_calls(), [])
 
     async def test_oversized_body_rejected(self):
