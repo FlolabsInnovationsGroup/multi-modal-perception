@@ -33,9 +33,10 @@ from ..settings import DEFAULTS, RetrievalSettings, Settings
 from . import history as chat_history
 from . import rerank, search
 from .budget import MS_PER_S, Deadline, ceiling, covered, cut_to_tokens, enough, fit, tokens_of, window_of, within
-from .router import NOT_SO_SURE, allowed_indexes, memory_refused
+from .match import Matcher, says
+from .router import IN_DOUBT, allowed_indexes, asks_for_all, last_words, memory_refused, whole_files
 from .router import plan as plan_round
-from .search import Candidate, RankedList
+from .search import PIECE, Candidate, RankedList
 
 BEFORE_ROUNDS = 0                      # the round number of the steps that come before the first round
 FIRST_ROUND = 1
@@ -68,21 +69,21 @@ class _Request:
     def __init__(self, question: str, scope: AccessScope, model: ModelInfo, chat: Optional[ChatRef], *,
                  memory: MemoryPort, router: Optional[Router], cfg: RetrievalSettings, recent: Iterable[Turn],
                  request_id: Optional[str], clock: Callable[[], float], on_event: Optional[Callable[..., Any]],
-                 debug: bool, time_limit_s: Optional[float]) -> None:
+                 debug: bool, time_limit_s: Optional[float], today: str = "") -> None:
         self.asked_tokens = tokens_of(question)            # the answer gets all of it; the search a cut one
         self.question = textutil.start_and_end(question, cfg.question_max_chars)
-        self.scope, self.model, self.chat = scope, model, chat
+        self.scope, self.model, self.chat, self.today = scope, model, chat, today
         self.memory = memory
         self.router = keep_local(router, model)
-        self.cfg = cfg
+        self.cfg, self.match = cfg, Matcher(cfg)
         self.clock = clock
         self.on_event = on_event
         self.started = clock()
         budget_s = cfg.time_budget_ms / MS_PER_S
         self.deadline = Deadline(clock, budget_s if time_limit_s is None else min(budget_s, time_limit_s))
-        self.parts = textutil.asked_parts(self.question, cfg.stopwords, cfg.request_cues, cfg.answer_wishes) + [
+        self.parts = (textutil.asked_parts(self.question, cfg.stopwords, cfg.request_cues, cfg.answer_wishes) + [
             text for text in textutil.loose_ends(self.question, cfg.stopwords, cfg.request_cues)
-            if not textutil.only_tells(text) and not textutil.is_small_talk(text, cfg.small_talk, cfg.stopwords)]
+            if not textutil.only_tells(text) and not textutil.is_small_talk(text, cfg.small_talk, cfg.stopwords)])[:textutil.MAX_PARTS]
         self.given = [t for t in recent if isinstance(t, Turn)]
         self.recent_ids = {t.id for t in self.given}
         self.log = RetrievalLog(request_id=request_id or _default_request_id(question, scope, chat),
@@ -99,7 +100,13 @@ class _Request:
         self.port_omitted: dict[str, dict[str, int]] = {}  # counts the port gave, the highest per index
         self.lists: list[RankedList] = []                  # every list of every round
         self.already_run: dict[search.SearchKey, int] = {}
-        self.scores: dict[Key, rerank.Scored] = {}         # a candidate scored once keeps its score
+        self.phrases = [" ".join(textutil.words(phrase)) for phrase in textutil.exact_phrases(self.question)]
+        self.whole_files: frozenset[str] = frozenset()     # the files that the question is about as a whole
+        self.file_parts: set[int] = set()                  # the parts of the question that are about them
+        self.open = list(range(len(self.parts)))           # the parts that have no answer yet
+        self.judged: set[Key] = set()                      # what the reranker saw when it said which parts are open
+        self.asked: dict[Key, str] = {}                    # why the question asks for a row outright (Candidate.asked)
+        self.scores: dict[Key, rerank.Scored] = {}         # what a model scored once keeps its score
         self.found: dict[str, set[str]] = {}
         self.plans: list[MemoryPlan] = []
         self.searches = 0
@@ -211,46 +218,77 @@ class _Request:
         if memory_refused(self.scope):
             self.log.refusals.append(REFUSAL_MEMORY_OFF)
         allowed = self._allowed(narrow, len(self.history.recent) + self.history.left_out)
-        ask: Optional[str] = self.question
+        if "documents" in allowed:
+            self._spot_whole_files()
         for round_no in range(self.cfg.max_rounds):
-            ask = await self._round(round_no, ask, allowed)
-            if ask is None:
+            if not await self._round(round_no, allowed):
                 break
 
-    async def _round(self, round_no: int, ask: str, allowed: Sequence[str]) -> Optional[str]:
-        """One round. Returns what the next round should ask for, or None when the search is over."""
+    def _spot_whole_files(self) -> None:
+        """Is the question about a file as a whole, and which parts of it are? The file and what to do with it can stand
+        in different parts: "read the attached file and write a summary"."""
+        cfg = self.cfg
+        self.whole_files = whole_files(self.question, self.chat, self.files, cfg)
+        if self.whole_files:
+            self.file_parts = {n for n, part in enumerate(self.parts) if says(part, (*cfg.whole_text_words, *cfg.file_words))}
+
+    async def _round(self, round_no: int, allowed: Sequence[str]) -> bool:
+        """One round. Returns whether there should be another one."""
         n = round_no + FIRST_ROUND
-        plan = await self._plan(round_no, n, ask, allowed)
+        plan = await self._plan(round_no, n, allowed)
         if round_no == 0:
             self.log.rounds = n
             self.plans.append(plan)
         if not plan.indexes:
-            return None
+            return False
         outcome = await self._search(plan, n)
         if round_no > 0:
             if not outcome.ran:           # nothing new could be searched: the earlier rounds stand
-                return None
+                return False
             self.log.rounds = n
             self.plans.append(plan)
         merged = self._merge(plan, n)
         sendable, dropped = self._model_path(merged)
-        scored = await self._rerank(sendable, n)
+        sendable = search.asked_first(sendable, self.cfg.exact_first)
+        ranking = await self._rerank(sendable, n)
         kept = self._fit(self._ranked(sendable), n)
-        covered_parts = covered(self.parts, kept, cfg=self.cfg)
+        self._close_parts(ranking, kept)
+        covered_parts = [part not in self.open for part in range(len(self.parts))]
         is_enough = enough(covered_parts, kept, cfg=self.cfg)
-        self._debug_round(n, plan, outcome.lists, merged, dropped, scored, covered_parts, is_enough)
-        if is_enough or n >= self.cfg.max_rounds or plan.note == NOT_SO_SURE and not kept:
-            return None
+        self._debug_round(n, plan, outcome.lists, merged, dropped, ranking.scored, covered_parts, is_enough)
+        no_need = plan.note in IN_DOUBT and not kept                 # perhaps nothing had to be looked up at all
+        only_the_file = self.file_parts and not self._to_find()     # and a search finds no more of that
+        if is_enough or no_need or only_the_file or n >= self.cfg.max_rounds:
+            return False
         if self._work_left() * MS_PER_S < self.cfg.min_round_ms:
             self.log.out_of_time = True
-            return None
-        return " ".join(part for part, done in zip(self.parts, covered_parts) if not done) or self.question
+            return False
+        return True
 
-    async def _plan(self, round_no: int, n: int, ask: str, allowed: Sequence[str]) -> MemoryPlan:
+    def _to_find(self) -> list[int]:
+        """The open parts that a search can still help with. A file as a whole is asked for once, with all rows."""
+        return [n for n in self.open if n not in self.file_parts]
+
+    def _close_parts(self, ranking: rerank.Ranking, kept: Sequence[ContextItem]) -> None:
+        """Take the parts that have an answer now off the list. What the reranker says decides. When it did not say,
+        shared words do, in what it has not judged yet. A part that is off the list stays off: a later call sees only
+        new passages and could not know."""
+        to_find = self._to_find()
+        if ranking.open_parts is None:
+            done = covered(self.parts, [item for item in kept if item.key not in self.judged], match=self.match)
+            still = [n for n in to_find if not done[n]]
+        else:
+            still = [to_find[n] for n in ranking.open_parts]
+        has_file = any(search.is_piece(item, self.whole_files) for item in kept)
+        self.open = sorted([*still, *(n for n in self.open if n in self.file_parts and not has_file)])
+
+    async def _plan(self, round_no: int, n: int, allowed: Sequence[str]) -> MemoryPlan:
         since = self.clock()
-        plan, call, fallback = await plan_round(ask, self.scope, self.chat, typed=self.question, router=self.router,
-                                                cfg=self.cfg, round_no=round_no, allowed=allowed,
-                                                recent=self.history.recent or self.given, timeout_s=self._work_left())
+        tried = dict.fromkeys(textutil.start_and_end(q, self.cfg.max_query_chars) for p in self.plans for q in p.queries)
+        plan, call, fallback = await plan_round(
+            self.question, self.scope, self.chat, missing=[self.parts[part] for part in self._to_find()] if round_no else [],
+            tried=list(tried), whole_file=bool(self.whole_files), router=self.router, cfg=self.cfg, round_no=round_no,
+            allowed=allowed, recent=self.history.recent or self.given, timeout_s=self._work_left(), today=self.today)
         self._fallback(fallback)
         self.log.plans.append(plan.to_log())
         self._step(n, "plan", since, call, note=fallback or plan.source)
@@ -261,7 +299,7 @@ class _Request:
     async def _search(self, plan: MemoryPlan, n: int) -> search.SearchOutcome:
         since = self.clock()
         outcome = await search.run(plan, self.scope, memory=self.memory, chat=self.chat, cfg=self.cfg,
-                                   already_run=self.already_run, timeout_s=self._work_left())
+                                   already_run=self.already_run, timeout_s=self._work_left(), round_no=n)
         for name in outcome.fallbacks:
             self._fallback(name)
         for index, counts in outcome.omitted.items():
@@ -278,6 +316,9 @@ class _Request:
         merged = search.rrf(self.lists, self.cfg.rrf_k, plan.weights)
         for candidate in merged:
             self.found.setdefault(candidate.hit.index, set()).add(candidate.hit.id)
+            if candidate.key not in self.asked:
+                self.asked[candidate.key] = search.why_asked(candidate.hit, self.phrases, self.whole_files)
+            candidate.asked = self.asked[candidate.key]
         self._step(n, "merge", since)
         self._emit("memory.merge", n, lists=len(self.lists), candidates=len(merged))
         return merged
@@ -309,27 +350,45 @@ class _Request:
                 dropped.append(candidate.key)
         return sendable, dropped
 
-    async def _rerank(self, sendable: Sequence[Candidate], n: int) -> list[rerank.Scored]:
-        """Score what has no score yet, always against the question as typed."""
-        since = self.clock()
-        fresh = [c for c in sendable if c.key not in self.scores][:max(self.cfg.rerank_top, 0)]
-        scored, call, fallback = await rerank.order(self.question, fresh, router=self.router, cfg=self.cfg,
-                                                    timeout_s=self._work_left(), window=window_of(self.model, self.cfg))
-        self._fallback(fallback)
-        for one in scored:
-            self.scores[one.key] = one
-        self.reranked += len(scored)
-        self._step(n, "rerank", since, call, note=fallback or "")
-        self._emit("memory.rerank", n, sent=len(fresh), scored=len(scored), fallback=fallback, ms=self._ms(since))
-        return scored
+    async def _rerank(self, sendable: Sequence[Candidate], n: int) -> rerank.Ranking:
+        """Score what no model has scored yet, always against the question as typed."""
+        since, cfg = self.clock(), self.cfg
+        fresh = self._to_score(sendable)[:max(cfg.rerank_top, 0)]
+        recent = (self.history.recent or self.given) if textutil.points_back(self.question, cfg.back_words) else []
+        ranking = await rerank.order(
+            self.question, fresh, router=self.router, match=self.match, timeout_s=self._work_left(),
+            window=window_of(self.model, cfg), recent=last_words(recent, cfg),
+            parts=[self.parts[part] for part in self._to_find()] if len(self.parts) > 1 else [])
+        self._fallback(ranking.fallback)
+        self.reranked += len(ranking.scored)
+        self._step(n, "rerank", since, ranking.call, note=ranking.fallback or "")
+        self._emit("memory.rerank", n, sent=len(fresh), scored=len(ranking.scored), fallback=ranking.fallback, ms=self._ms(since))
+        if ranking.open_parts is not None:
+            self.judged.update(one.key for one in ranking.scored if one.by == rerank.BY_MODEL)
+        # Every piece of a file that the question is about as a whole counts, whatever a model thinks of it alone.
+        ranking.scored = [one for one in ranking.scored if one.candidate.asked != PIECE] + [
+            rerank.Scored(c, rerank.HIGHEST, rerank.BY_RULE) for c in sendable if c.asked == PIECE]
+        self.scores.update((one.key, one) for one in ranking.scored)
+        return ranking
 
-    def _ranked(self, sendable: Sequence[Candidate]) -> list[ContextItem]:
-        """Every scored candidate as an item, in rank order. When no model gave a score the merge
-        order stands; otherwise the best score comes first and a tie keeps the merge order."""
-        scored = [(candidate, self.scores[candidate.key]) for candidate in sendable if candidate.key in self.scores]
-        if any(one.by == rerank.BY_MODEL for _, one in scored):
-            scored.sort(key=lambda pair: -pair[1].score)
-        return [self._item(candidate.hit, one.score) for candidate, one in scored]
+    def _to_score(self, sendable: Sequence[Candidate]) -> list[Candidate]:
+        """What the reranker should see: first what is new, then what has only a score by rule. The pieces of the file that
+        the question is about come last, and only so that it can tell whether they answer another part."""
+        if not self._to_find() and any(c.asked == PIECE for c in sendable):
+            return []
+        waiting = [c for c in sendable if self._scored_by(c) != rerank.BY_MODEL and c.key not in self.judged]
+        return sorted(waiting, key=lambda c: (c.asked == PIECE, self._scored_by(c) is not None))
+
+    def _scored_by(self, candidate: Candidate) -> Optional[str]:
+        one = self.scores.get(candidate.key)
+        return one.by if one else None
+
+    def _ranked(self, sendable: Sequence[Candidate]) -> list[list[ContextItem]]:
+        """Every scored candidate as an item, best first: what a model scored by its score, where a tie keeps the order
+        given, and what only the rule scored in that order. Two lists, because the two scores are not on one scale."""
+        by_model, by_rule = ([self._item(c.hit, self.scores[c.key].score) for c in sendable if self._scored_by(c) == by]
+                             for by in (rerank.BY_MODEL, rerank.BY_RULE))
+        return [sorted(by_model, key=lambda item: -item.score), by_rule]
 
     def _item(self, hit: Hit, score: float) -> ContextItem:
         item = ContextItem(index=hit.index, id=hit.id, version=hit.version, text=hit.text, score=score,
@@ -339,15 +398,33 @@ class _Request:
         item.tokens = tokens_of(prompts.item_label(item)) + tokens_of(hit.text) + self.cfg.item_overhead_tokens
         return item
 
-    def _fit(self, ranked: Sequence[ContextItem], n: int) -> list[ContextItem]:
-        since = self.clock()
-        result = fit(ranked, self.ceiling - self.history.tokens - self.files_tokens, self.parts, cfg=self.cfg)
-        self.items = result.kept
-        self.over_budget = {item.key for item in result.over_budget}
+    def _fit(self, ranked: Sequence[Sequence[ContextItem]], n: int) -> list[ContextItem]:
+        since, left = self.clock(), self.ceiling - self.history.tokens - self.files_tokens
+        kept_before = {item.key for item in self.items}
+        self.items, self.over_budget = [], set()
+        for one_scale in ranked:
+            result = fit(one_scale, left, self.parts, match=self.match, kept_before=kept_before)
+            left -= result.tokens
+            self.items += result.kept
+            self.over_budget.update(item.key for item in result.over_budget)
         self._step(n, "fit", since)
-        self._emit("memory.fit", n, kept=len(result.kept), over_budget=len(result.over_budget),
-                   tokens=result.tokens)
-        return result.kept
+        self._emit("memory.fit", n, kept=len(self.items), over_budget=len(self.over_budget),
+                   tokens=sum(item.tokens for item in self.items))
+        return self.items
+
+    def _read_in_part(self) -> list[str]:
+        """What the search can only have seen a part of, as codes of prompts.UNREAD."""
+        codes = ["file_part"] if self.whole_files and any(ranked.index == "documents" for ranked in self.lists) else []
+        return codes + (["more"] if self._may_be_more() else [])
+
+    def _may_be_more(self) -> bool:
+        """The question asks for all of something, and what fits it was cut off, by the room or by a search. Said to a
+        user, but not to a room or a visitor."""
+        if self.scope.reader not in prompts.OWN_READERS or not asks_for_all(self.question, self.cfg):
+            return False
+        lists = [ranked for ranked in self.lists if ranked.index != "documents" or not self.whole_files]
+        fits = {item.key for item in self.items} | self.over_budget
+        return bool(self.over_budget) or search.cut_off(lists, self.scores, fits, self.left_out)
 
     def _debug_round(self, n: int, plan: MemoryPlan, lists: Sequence[RankedList], merged: Sequence[Candidate],
                      dropped: Sequence[Key], scored: Sequence[rerank.Scored], covered_parts: Sequence[bool],
@@ -421,23 +498,21 @@ class _Request:
         failed = [index for index in INDEXES if search.FALLBACK_INDEX + index in self.log.fallbacks]
         codes = [f"{index}:part" if index in answered else index for index in failed]
         codes += [code for name, code in UNREAD_CODES.items() if name in self.log.fallbacks + self.log.refusals]
-        return codes + (["time"] if self.log.out_of_time else [])
+        return codes + (["time"] if self.log.out_of_time else []) + self._read_in_part()
 
     def _withheld(self) -> dict[str, int]:
         """How many rows fit the question and may not go to this reader or this model path. Whether a row
         fits is worked out by rule, since no model may see it: it holds a part of the question, and no
         item that was given holds more of that part. While a part has no answer, a row that is close in
         meaning counts too, and so do the port's own counts, which say nothing about fit."""
-        def held(part: str, text: str) -> float:
-            return textutil.overlap(part, text, self.cfg.stopwords)
-
+        held = self.match.overlap
         given = [f"{item.cite} {item.text}" for item in self.items]
         to_beat = {part: max([self.cfg.cover_min_overlap, *(held(part, text) for text in given)]) for part in self.parts}
-        answered = all(covered(self.parts, self.items, cfg=self.cfg))
+        answered = not self.open
         fits: Counter[str] = Counter()
         for candidate in self.blocked:
             text = search.passage_of(candidate.hit)
-            if any(held(part, text) >= least for part, least in to_beat.items()) or (
+            if candidate.asked or any(held(part, text) >= least for part, least in to_beat.items()) or (
                     not answered and candidate.similarity >= self.cfg.enough_top_score):
                 fits[self.left_out[candidate.key]] += 1
         if not answered:
@@ -477,6 +552,7 @@ class _Request:
         """Ids, times, counts and the numbers chosen for this question. Never text."""
         log = self.log
         log.item_ids = [item.key for item in package.items]
+        log.found_by = search.found_by(self.lists, log.item_ids)
         chosen = Counter(item.index for item in package.items)
         log.counts = {index: {"found": len(self.found.get(index, ())), "chosen": chosen.get(index, 0)}
                       for index in INDEXES if index in self.found}
@@ -504,22 +580,22 @@ async def build_context(question: str, scope: AccessScope, model: ModelInfo, cha
                         indexes: Optional[Iterable[str]] = None, recent: Iterable[Turn] = (),
                         fixed_prompt_tokens: Optional[int] = None, request_id: Optional[str] = None,
                         clock: Callable[[], float] = time.monotonic, on_event: Optional[Callable[..., Any]] = None,
-                        debug: bool = False, time_limit_s: Optional[float] = None) -> ContextPackage:
+                        debug: bool = False, time_limit_s: Optional[float] = None, today: str = "") -> ContextPackage:
     """The context for one question, for one reader.
 
     `scope` says who is asking and is built by the server. `model` is the model path the answer will
     take: it gives the window and what the path may receive. `ceiling_tokens`, `indexes` and
     `time_limit_s` can only narrow. `recent` are turns the caller sends to the model itself (a buddy's conversation): a
     memory that only repeats one of them is left out. `router=None` means the model service is off
-    and the rules do the work. With `debug` the package also carries queries and texts for a trace
-    view; never switch it on where the data is real.
+    and the rules do the work. `today` is the user's date (Session.today), for the plan call. With `debug` the
+    package also carries queries and texts for a trace view; never switch it on where the data is real.
 
     Never raises for a slow or failing store or model: `package.unread` and `package.withheld` say what is
     missing, and `package.log` says which fallbacks and refusals applied."""
     cfg = (settings or DEFAULTS).retrieval
     request = _Request(question if isinstance(question, str) else "", scope, model, chat, memory=memory, router=router,
                        cfg=cfg, recent=recent, request_id=request_id, clock=clock, on_event=on_event, debug=debug,
-                       time_limit_s=time_limit_s)
+                       time_limit_s=time_limit_s, today=today)
     narrow = None if indexes is None else frozenset([indexes] if isinstance(indexes, str) else indexes)
     if request.set_budget(ceiling_tokens, plan_id, fixed_prompt_tokens):
         await request.load_history(narrow)

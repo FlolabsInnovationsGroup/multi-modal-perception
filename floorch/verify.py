@@ -20,10 +20,9 @@ from pathlib import Path
 from typing import Optional
 
 from .client import Router
-from .executor import WORKER_SYSTEM, Attempt, SubtaskRecord, cut_off
+from .executor import Attempt, SubtaskRecord, cut_off, keep_answer, worker_messages
 from .plan import Plan
 from .pool import ContextPool
-from .prompts import system_for
 
 PY_BLOCK = re.compile(r"```(?:python|py)[^\n]*\n(.*?)```", re.DOTALL)
 IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z_]\w*)\s+import|import\s+([A-Za-z_]\w*))", re.MULTILINE)
@@ -113,7 +112,7 @@ def run_check(code: list[tuple[str, str]], tests: list[str]) -> Check:
 
 async def verify_and_repair(
     plan: Plan, records: dict[str, SubtaskRecord], pool: ContextPool, router: Router, *,
-    mode: str, max_tokens: int, context_budget_tokens: int, rounds: int = 1,
+    mode: str, max_tokens: int, context_budget_tokens: int, rounds: int = 1, today: str = "",
 ) -> list[Check]:
     code, tests = split_parts(plan, records, pool)
     checks = [run_check(code, tests)]
@@ -124,8 +123,7 @@ async def verify_and_repair(
         for sid, _ in code:
             sub, rec = by_id[sid], records[sid]
             context = pool.build_context(sub.instruction, sub.depends_on, context_budget_tokens)
-            messages = [{"role": "system", "content": system_for(WORKER_SYSTEM, context)},
-                        {"role": "user", "content": context},
+            messages = [*worker_messages(context, today),
                         {"role": "assistant", "content": pool.result(sid) or ""},
                         {"role": "user", "content": REPAIR_PROMPT.format(output=checks[-1].summary)}]
             call = await router.chat(messages, mode=mode, task_type=rec.task_type, difficulty=rec.difficulty,
@@ -138,7 +136,7 @@ async def verify_and_repair(
             rec.cost_usd += call.cost_usd or 0.0
             rec.latency_ms += call.latency_ms
             if call.ok and not cut_off(call) and main_block(call.text):
-                pool.add_result(sid, call.text.strip(), {"model": call.model, "repair_round": n})
+                keep_answer(pool, sid, call.text, context, model=call.model, repair_round=n)
         code, tests = split_parts(plan, records, pool)
         check = run_check(code, tests)
         check.round = n

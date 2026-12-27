@@ -233,7 +233,8 @@ def test_an_exact_code_weighs_the_keyword_lists_and_reaches_the_keyword_search_q
     package = build("Was invoice INV-2031 paid and to whom did the money go?", memory=memory, router=ScriptedRouter())
     assert package.log.numbers["weights"] == {"meaning": 1.0, "keyword": CFG.keyword_weight_exact}
     keyword = [s["query"] for s in memory.searches if s["way"] == "keyword"]
-    assert keyword and all(q.startswith('"INV-2031" or ') for q in keyword)
+    assert set(keyword) == {'"INV-2031" or invoice or paid or money or go', '"INV-2031"', "money or go"}, (
+        "the question, the code alone, and in round 2 the part that is still missing")
     assert ids(package)[0] == "m-inv"
     plain = build(TWO_PARTS, router=ScriptedRouter())
     assert plain.log.numbers["weights"] == {"meaning": 1.0, "keyword": 1.0}
@@ -246,7 +247,10 @@ def test_rerank_uses_the_typed_question_in_every_round():
         return json.dumps({"indexes": ["memories"], "spaces": ["academics"],
                            "queries": [f"atlas project try {next(count)}"]})
 
-    model = ScriptedRouter(plan=rewriting, rerank=low_scores)
+    def one_part_answered(body: dict) -> str:       # well enough for its part, not well enough to end the search
+        return json.dumps({"scores": [[p["n"], 0.55 if "leave policy" in p["text"] else 0.3] for p in body["passages"]]})
+
+    model = ScriptedRouter(plan=rewriting, rerank=one_part_answered)
     essay = Row("memories", "m-essay", "Essay on the annual leave policy for class.", space="academics")
     rows = default_rows() + [essay]
     package = build(TWO_PARTS, memory=FakeMemory(rows), router=model)
@@ -433,7 +437,8 @@ def test_omitted_counts_are_of_distinct_items():
                            "queries": ["atlas project savings", "atlas project trip", "atlas project budget",
                                        "atlas project blood test"]})
     memory = FakeMemory()
-    package = build(ATLAS, memory=memory, router=ScriptedRouter(plan=rewrites, rerank=low_scores), model=EXTERNAL_D1)
+    package = build(ATLAS.replace("everything", "what"), memory=memory, model=EXTERNAL_D1,
+                    router=ScriptedRouter(plan=rewrites, rerank=low_scores))
     assert len(memory.searches) >= 20 and package.log.rounds >= 2
     assert package.omitted.reasons == {"over_ceiling": 1, "model_path": 1, "private_only": 1}
     assert package.omitted.count == 3
@@ -691,7 +696,7 @@ def test_no_new_round_starts_with_too_little_time_left():
 
     class Slow(FakeMemory):
         async def search(self, *args, **kw):
-            now[0] += 0.9                        # each search costs 0.9 s of the fake clock
+            now[0] += 0.45                       # each search costs 0.45 s of the fake clock
             return await super().search(*args, **kw)
 
     memory = Slow()

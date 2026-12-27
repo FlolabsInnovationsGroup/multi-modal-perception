@@ -10,6 +10,8 @@ What holds for every run:
   - A buddy never gets a conversation turn, a file or a finding above its ceiling, and no text
     above the model path goes into a prompt. The ceiling and the opt-in come from the Registry's
     offer, never from the manifest and never from a tool result.
+  - The same holds for a buddy that is called for another one. An earlier message that an ask follows on
+    from is a turn like any other: `worded` decides, for each reader by itself, whether it goes along.
   - Every await on a port or a model is cut to its time limit and to what the request has left.
   - A Gateway error, a timeout, a broken envelope, a wrong type or an unexpected exception each
     become a result with a code from ERROR_CODES and a plain message. The raw error goes nowhere,
@@ -22,23 +24,23 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from .. import prompts
 from ..contracts import (
     D0, D3, ENVELOPE_STATUSES, ERROR_CODES, PURPOSES, AccessScope, BuddyOffer, BuddyManifest, BuddyPort, BuddyResult,
     CallContext, ContextPackage, Envelope, FileRef, GatewayError, HistoryBlock, HopLimitReached,
-    HopRecord, InterfaceSpec, MemoryPort, Omitted, RequestState, Requirement, Router, Session, Turn, buddy_scope,
+    HopRecord, InterfaceSpec, MemoryPort, Omitted, Quote, RequestState, Requirement, Router, Session, Turn, buddy_scope,
     all_spaces, context_hash, highest_class, keep_local, pairwise_id, parse_data_class,
 )
 from ..memory.budget import answer_tokens
-from ..memory.history import clean_turns
-from ..pool import estimate_tokens, trim_to_tokens
+from ..memory.history import before_message, clean_turns
 from ..settings import DEFAULTS, Settings, SuperAgentSettings
 from ..textutil import is_small_talk, refers_to_past, says_little
+from ..tokens import estimate_tokens, trim_to_tokens
 from .routing import BUDDY_READERS, OnEvent, ask_model, emit, question_only, usable, within
 
-__all__ = ["USER_MESSAGES", "conversation_for", "run_buddy"]
+__all__ = ["USER_MESSAGES", "conversation_for", "run_buddy", "worded"]
 
 # What the user is told for each error code (baseline 4.5, 11.2). Safe to show: no code says who
 # failed inside, and the raw error text is never used.
@@ -78,6 +80,7 @@ SELF_CALL = "A buddy cannot answer its own request."
 CHAT_TOOL = "chat"                     # the one tool every Class B and C buddy must have (4.2)
 ANSWER_KIND = "answer"                 # the kind of interface tool the Super-Agent calls (24.2)
 USAGE_KEYS = ("model_calls", "input_tokens", "output_tokens", "latency_ms", "cost_usd")
+NOTHING = -1                           # below every data class: no earlier message may go to this reader
 
 
 # --- small pieces ------------------------------------------------------------------------------------
@@ -114,6 +117,9 @@ class Need:
     code: Optional[str] = None         # why it cannot be called, from ERROR_CODES
     reason: str = ""                   # the same, as the user is told
     hop: Optional[int] = None
+    clearance: int = NOTHING           # the highest class of an earlier message the provider may be given. A provider
+    #                                    that is not among this user's offers is not known, so it gets none
+    ceiling: int = D3                  # the provider's own ceiling, when it is known
 
     @property
     def label(self) -> str:
@@ -134,6 +140,7 @@ class _Finding:
     asks_back: bool = False            # the reason is a question to the user
     quoted: bool = False               # the reason is the provider's own text
     data_class: int = D0
+    quoted_class: int = D0             # the class of the earlier message the provider was given with the ask
     sources: list[dict[str, Any]] = field(default_factory=list)
     record: Optional[HopRecord] = None
 
@@ -183,6 +190,28 @@ def call_ceiling(offer: BuddyOffer) -> int:
     its manifest asks for. A grant that cannot be read is the lowest class, not the default one."""
     ceiling = offer.ceiling
     return ceiling if isinstance(ceiling, int) and not isinstance(ceiling, bool) and D0 <= ceiling <= D3 else D0
+
+
+def clearance(offer: BuddyOffer) -> int:
+    """The highest class of an earlier message that may be passed on to this buddy."""
+    return NOTHING if question_only(offer.manifest) else call_ceiling(offer)
+
+
+def worded(ask: str, follows: Iterable[Quote], limit: int, returned: Iterable[Turn] = ()) -> tuple[str, int]:
+    """The ask as one reader gets it, and the class of what was added to it. A follow-up means little alone, so
+    it goes along with what it follows on from: the part of an earlier message, or only the ids that it names.
+    This is the one place where an earlier message gets into an ask, and it is a turn like any other: only a
+    reader that is cleared for its class (`limit`) gets it. Whoever gets that turn back as its own (`returned`)
+    needs no quote."""
+    own = {turn.id for turn in returned}
+    allowed = [q for q in follows if parse_data_class(q.data_class) <= limit and not (q.turn_id and q.turn_id in own)]
+    said = [q.text for q in allowed if q.text]
+    named = [i for i in dict.fromkeys(i for q in allowed if not q.text for i in q.ids) if i not in ask and i not in " ".join(said)]
+    if said:
+        ask = f"{ask.rstrip()} (This follows on from: {' '.join(said)})"
+    if named:
+        ask = f"{ask.rstrip()} ({', '.join(named)})"
+    return ask, max((parse_data_class(q.data_class) for q in allowed if q.text or set(q.ids) & set(named)), default=D0)
 
 
 def clean_usage(usage: Any) -> dict[str, Any]:
@@ -243,18 +272,19 @@ class _Talk:
 
 
 async def conversation_for(offer: BuddyOffer, session: Session, *, memory: Optional[MemoryPort],
-                           settings: Optional[Settings] = None) -> tuple[Turn, ...]:
+                           settings: Optional[Settings] = None, message: str = "") -> tuple[Turn, ...]:
     """The last turns of the chat that this buddy may be given, oldest first, within
     `conversation_tokens`. A buddy never reads chat history itself: FloBrain passes the turns in
     the call (guide p13). A turn goes along if its class is at or below the buddy's ceiling, where no
     label counts as D2, or if it was written to or by this buddy alone; and only if this buddy may read,
-    now, the memory it was written from. A private turn never does."""
+    now, the memory it was written from. A private turn never does, and neither does the `message` that is
+    being answered, when the store has it already."""
     settings = settings or DEFAULTS
-    return (await _conversation(offer, session, memory, settings, settings.superagent.lookup_timeout_s)).turns
+    return (await _conversation(offer, session, memory, settings, settings.superagent.lookup_timeout_s, message)).turns
 
 
 async def _conversation(offer: BuddyOffer, session: Session, memory: Optional[MemoryPort], settings: Settings,
-                        timeout_s: float) -> _Talk:
+                        timeout_s: float, message: str) -> _Talk:
     if memory is None or session.chat is None or question_only(offer.manifest):
         return _Talk(never=session.chat is not None and question_only(offer.manifest))
     try:
@@ -262,6 +292,7 @@ async def _conversation(offer: BuddyOffer, session: Session, memory: Optional[Me
                                                                     limit=settings.retrieval.history_page), timeout_s))
     except Exception:  # noqa: BLE001 - no conversation is a weaker call, not a failed one; it is said
         return _Talk(unread=True)
+    page = before_message(page, message)[0]
     scope, ceiling = buddy_scope(session, offer), call_ceiling(offer)
     mine = offer.manifest.id
     service = mine if offer.manifest.klass != "A" else None
@@ -312,22 +343,23 @@ async def _files(offer: BuddyOffer, session: Session, memory: Optional[MemoryPor
 # --- hops for the interfaces a Class A buddy requires ---------------------------------------------------
 
 async def resolve_needs(offer: BuddyOffer, session: Session, *, buddies: Optional[BuddyPort],
-                        router: Optional[Router], cfg: SuperAgentSettings, window: Window) -> list[Need]:
+                        router: Optional[Router], cfg: SuperAgentSettings, window: Window,
+                        offers: Optional[Mapping[str, BuddyOffer]] = None) -> list[Need]:
     """Look up every interface in the manifest's `requires`, and only those: its answer tool and
     who is bound to it here. Lookups only, no hop yet, so that hops can then be given out in order.
     Nothing is looked up when the model service is off: the buddy's prompt cannot run, so no hop
-    is spent on findings for it."""
+    is spent on findings for it. `offers` are the buddies this user has: they say what a provider may be given."""
     if offer.manifest.klass != "A" or router is None:
         return []
     wanted: dict[str, Requirement] = {}
     for requirement in offer.manifest.requires:
         if isinstance(requirement, Requirement) and isinstance(requirement.interface, str):
             wanted.setdefault(requirement.interface, requirement)
-    return list(await asyncio.gather(*(_resolve(r, offer, session, buddies, cfg, window) for r in wanted.values())))
+    return list(await asyncio.gather(*(_resolve(r, offer, session, buddies, cfg, window, offers or {}) for r in wanted.values())))
 
 
 async def _resolve(requirement: Requirement, offer: BuddyOffer, session: Session, buddies: Optional[BuddyPort],
-                   cfg: SuperAgentSettings, window: Window) -> Need:
+                   cfg: SuperAgentSettings, window: Window, offers: Mapping[str, BuddyOffer]) -> Need:
     need = Need(requirement)
     if buddies is None:
         return need.refuse("NOT_CONFIGURED")
@@ -350,6 +382,8 @@ async def _resolve(requirement: Requirement, offer: BuddyOffer, session: Session
     if provider == offer.manifest.id:
         return need.refuse("CONFLICT", SELF_CALL)
     need.tool, need.provider = tool, provider
+    if isinstance(offers.get(provider), BuddyOffer):
+        need.clearance, need.ceiling = clearance(offers[provider]), call_ceiling(offers[provider])
     return need
 
 
@@ -367,11 +401,14 @@ def reserve_needs(needs: list[Need], state: RequestState) -> None:
 
 async def run_buddy(offer: BuddyOffer, ask: str, session: Session, state: RequestState, *,
                     buddies: Optional[BuddyPort], router: Optional[Router], memory: Optional[MemoryPort],
-                    settings: Optional[Settings] = None, mode: str = "balanced", hop: Optional[int] = None, ask_class: int = D0,
+                    settings: Optional[Settings] = None, mode: str = "balanced", hop: Optional[int] = None,
+                    follows: Sequence[Quote] = (), offers: Optional[Mapping[str, BuddyOffer]] = None, keep_s: float = 0.0,
                     on_event: OnEvent = None, context_builder: Optional[Callable[..., Any]] = None) -> BuddyResult:
     """Run one buddy on one ask and return what it gave. Never raises: a failure is a result with a
     code and a plain message. `hop` is a hop the caller already took for this run; without it the
-    next one is taken here. `ask_class` is the class of an earlier message that the ask quotes."""
+    next one is taken here. `follows` is what the ask follows on from in an earlier message. `offers` are the
+    buddies this user has: one that is called for this buddy gets no more than it is cleared for itself.
+    `keep_s` is the time that whoever stands in for this buddy would need."""
     settings = settings or DEFAULTS
     refused = refusal(offer, ask, session)
     if refused is not None:
@@ -381,13 +418,13 @@ async def run_buddy(offer: BuddyOffer, ask: str, session: Session, state: Reques
             hop = state.take_hop()
         except HopLimitReached:
             return failed(offer, "RATE_LIMITED", HOP_LIMIT_MESSAGE)
-    window = Window.open(state, settings.superagent)
+    window = Window.open(state, settings.superagent, keep_s)
     needs = await resolve_needs(offer, session, buddies=buddies, router=router, cfg=settings.superagent,
-                                window=window)
+                                window=window, offers=offers)
     reserve_needs(needs, state)
     return await run_reserved(offer, ask, session, state, hop=hop, needs=needs, window=window, buddies=buddies,
                               router=router, memory=memory, settings=settings, mode=mode, on_event=on_event,
-                              context_builder=context_builder, ask_class=ask_class)
+                              context_builder=context_builder, follows=follows)
 
 
 @dataclass
@@ -407,7 +444,7 @@ class _Run:
     mode: str
     on_event: OnEvent
     context_builder: Optional[Callable[..., Any]]
-    ask_class: int = D0
+    follows: Sequence[Quote] = ()
     sent_hash: str = ""                # context_hash() of what the buddy was given
     usage: dict[str, Any] = field(default_factory=dict)
     cause: Optional[str] = None        # the code behind an abstain that a model failure caused
@@ -429,11 +466,11 @@ async def run_reserved(offer: BuddyOffer, ask: str, session: Session, state: Req
                        needs: list[Need], window: Window, buddies: Optional[BuddyPort], router: Optional[Router],
                        memory: Optional[MemoryPort], settings: Settings, mode: str = "balanced",
                        on_event: OnEvent = None, context_builder: Optional[Callable[..., Any]] = None,
-                       ask_class: int = D0) -> BuddyResult:
+                       follows: Sequence[Quote] = ()) -> BuddyResult:
     """Run a buddy whose hop, and whose interfaces' hops, were already given out. Writes the hop
     row and the two events. Never raises."""
     run = _Run(offer, ask, session, state, hop, needs, window, buddies, keep_local(router, session.model), memory,
-               settings, mode, on_event, context_builder, ask_class)
+               settings, mode, on_event, context_builder, follows)
     manifest = offer.manifest
     started = state.clock()
     ids = {"buddy": manifest.id, "class": manifest.klass, "hop": hop, "request_id": run.request_id,
@@ -475,15 +512,16 @@ async def _run_gateway(run: _Run) -> BuddyResult:
     if run.buddies is None:
         return failed(offer, "UNAVAILABLE")
     lookup_s = run.window.left(cfg.lookup_timeout_s)
-    talk, files = await asyncio.gather(_conversation(offer, run.session, run.memory, run.settings, lookup_s),
+    talk, files = await asyncio.gather(_conversation(offer, run.session, run.memory, run.settings, lookup_s, run.state.message),
                                        _files(offer, run.session, run.memory, lookup_s))
     missing = talk.missing(run.ask, run.settings) + ([FILES_UNREAD] if files is None else [])
     turns, files = talk.turns, files or ()
-    payload = {"message": run.ask}
+    ask, quoted = worded(run.ask, run.follows, clearance(offer), (t for t in turns if t.buddy_id == manifest.id))
+    payload = {"message": ask}
     limit = run.window.left(cfg.tool_timeout_s)
     ctx = CallContext(request_id=run.request_id, trace_id=run.state.trace_id, session=run.session,
                       parent_request_id=run.state.request_id, ceiling=run.ceiling, hop=run.hop,
-                      conversation=turns, files=files, timeout_s=limit)
+                      conversation=turns, files=files, timeout_s=limit, quoted_class=quoted)
     run.sent_hash = context_hash({"payload": payload, "conversation": [[t.id, t.text] for t in turns], "files": files})
     try:
         envelope = await within(lambda: run.buddies.call_tool(manifest.id, CHAT_TOOL, payload, ctx), limit)
@@ -517,12 +555,13 @@ async def _run_class_a(run: _Run) -> BuddyResult:
         return _model_failed(run, result, "UNAVAILABLE")
     model_limit = parse_data_class(run.session.model.max_data_class)
     prompt_limit = min(run.ceiling, model_limit)
-    talk = await _conversation(offer, run.session, run.memory, run.settings, run.window.left(cfg.lookup_timeout_s))
+    talk = await _conversation(offer, run.session, run.memory, run.settings, run.window.left(cfg.lookup_timeout_s), run.state.message)
     turns = tuple(t for t in talk.turns if t.data_class <= model_limit)
     talk.left_out += len(talk.turns) - len(turns)
     result.missing += talk.missing(run.ask, run.settings)
+    ask, quoted = worded(run.ask, run.follows, min(clearance(offer), model_limit), (t for t in turns if t.buddy_id == manifest.id))
     package, *findings = await asyncio.gather(
-        _context(run, turns, prompt_limit), *(_finding(run, need, prompt_limit) for need in run.needs))
+        _context(run, ask, turns, prompt_limit), *(_finding(run, need, prompt_limit) for need in run.needs))
     result.package = package
     for finding in findings:
         if finding.record is not None:
@@ -531,7 +570,7 @@ async def _run_class_a(run: _Run) -> BuddyResult:
             result.missing.append(f"{finding.need.label}: {finding.reason}")
             result.asks_back = result.asks_back or finding.asks_back
     told = [f for f in findings if f.ok or f.quoted]       # what a provider says counts, an answer or a reason
-    result.data_class = highest_class([D0, run.ask_class, *(f.data_class for f in told)])
+    result.data_class = highest_class([D0, quoted, *(f.data_class for f in told), *(f.quoted_class for f in told)])
     result.memory_spaces = None if told else ()            # it may have read memory: FloOrch does not know which
     blocked = next((f for f in findings if not f.ok and not f.need.requirement.optional), None)
     if blocked is not None:
@@ -544,9 +583,9 @@ async def _run_class_a(run: _Run) -> BuddyResult:
         result.missing.append(CONTEXT_MISSING)
     used = [f for f in findings if f.ok]
     messages = prompts.class_a_messages(
-        manifest, run.ask, package, turns,
+        manifest, ask, package, turns,
         [{"label": f.need.label, "text": f.text} for f in used],
-        result.missing)
+        result.missing, run.session.today)
     run.sent_hash = context_hash(messages)
     call, code = await ask_model(run.router, messages, mode="eco" if manifest.models_quality == "eco" else run.mode,
                                  task_type=None, difficulty=None, max_tokens=answer_tokens(
@@ -594,7 +633,7 @@ def _indexes(manifest: BuddyManifest, session: Session) -> list[str]:
     return indexes
 
 
-async def _context(run: _Run, turns: tuple[Turn, ...], prompt_limit: int) -> Optional[ContextPackage]:
+async def _context(run: _Run, ask: str, turns: tuple[Turn, ...], prompt_limit: int) -> Optional[ContextPackage]:
     """The buddy's context package, read under the buddy's own scope. None when there is nothing
     to read or it could not be read. Never raises."""
     manifest = run.offer.manifest
@@ -608,10 +647,10 @@ async def _context(run: _Run, turns: tuple[Turn, ...], prompt_limit: int) -> Opt
         if builder is None:
             from ..memory.orchestrator import build_context as builder      # imported when first needed
         package = await within(lambda: builder(
-            run.ask, buddy_scope(run.session, run.offer), run.session.model, run.session.chat, None,
+            ask, buddy_scope(run.session, run.offer), run.session.model, run.session.chat, None,
             memory=run.memory, router=run.router, settings=run.settings, plan_id=run.session.plan_id,
             indexes=indexes, recent=turns, fixed_prompt_tokens=fixed, request_id=run.request_id,
-            clock=run.state.clock, on_event=lambda name, data: emit(run.on_event, name, data),
+            clock=run.state.clock, on_event=lambda name, data: emit(run.on_event, name, data), today=run.session.today,
             time_limit_s=run.window.left(run.cfg.tool_timeout_s, run.cfg.answer_reserve_s)),
             run.window.left(run.cfg.tool_timeout_s))
     except Exception:  # noqa: BLE001 - no context is said in the answer, it does not end the run
@@ -647,10 +686,12 @@ async def _finding(run: _Run, need: Need, prompt_limit: int) -> _Finding:
     if purpose not in PURPOSES and not str(purpose).startswith("share_with:"):
         purpose = "processing"
     limit = run.window.left(cfg.tool_timeout_s, cfg.answer_reserve_s)      # a slow helper must not cost the answer
-    payload = {"message": run.ask}
+    ceiling = min(run.ceiling, need.ceiling)                               # the lowest in the chain
+    ask, finding.quoted_class = worded(run.ask, run.follows, min(run.ceiling, need.clearance))
+    payload = {"message": ask}
     ctx = CallContext(request_id=request_id, trace_id=state.trace_id, session=run.session,
-                      parent_request_id=run.request_id, purpose=purpose, ceiling=run.ceiling, hop=need.hop,
-                      chain=(run.offer.manifest.id,), timeout_s=limit)
+                      parent_request_id=run.request_id, purpose=purpose, ceiling=ceiling, hop=need.hop,
+                      chain=(run.offer.manifest.id,), timeout_s=limit, quoted_class=finding.quoted_class)
     ids = {"interface": interface, "buddy": need.provider, "hop": need.hop, "request_id": request_id,
            "parent_request_id": run.request_id}
     emit(run.on_event, "interface.start", dict(ids))
@@ -658,7 +699,7 @@ async def _finding(run: _Run, need: Need, prompt_limit: int) -> _Finding:
     envelope: Optional[Envelope] = None
     try:
         envelope = await within(lambda: run.buddies.call_interface(interface, need.tool, payload, ctx), limit)
-        if envelope_problem(envelope, run.ceiling):
+        if envelope_problem(envelope, ceiling):
             envelope, finding.code = None, "UPSTREAM_INVALID"
     except Exception as exc:  # noqa: BLE001
         finding.code = failure_code(exc)
@@ -669,7 +710,7 @@ async def _finding(run: _Run, need: Need, prompt_limit: int) -> _Finding:
         parent_request_id=run.request_id, interface=interface, way="compose",
         status=envelope.status if envelope is not None else "error",
         error_code=finding.code if envelope is None else None,
-        latency_ms=latency_ms, usage=clean_usage(envelope.usage) if envelope is not None else {}, ceiling=run.ceiling,
+        latency_ms=latency_ms, usage=clean_usage(envelope.usage) if envelope is not None else {}, ceiling=ceiling,
         hop=need.hop, actor=pairwise_id(run.session.org, need.provider or "", run.session.user_id),
         org=run.session.org, room=run.session.room_id, context_hash=context_hash(payload))
     _log_hop(state, finding.record)

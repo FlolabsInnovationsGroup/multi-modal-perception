@@ -2,7 +2,9 @@
 
 Subtasks start as soon as everything they depend on has finished, so
 independent ones run at the same time. Each agent gets only its slice of the
-context pool. Its result and any FACT lines it writes go back into the pool.
+context pool. Its result and any FACT lines it writes go back into the pool: as
+decisions that later agents follow, or, when the agent was shown reference data and
+may repeat what stood there, as data.
 
 An answer cut off by the output limit (finish_reason "length", or a code block
 that never closes) counts as a failure, not a result. On failure an agent is
@@ -15,12 +17,13 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from .client import CallResult, Router
+from .contracts import CONTEXT_OPEN
 from .plan import Plan, Subtask
 from .pool import ContextPool, estimate_tokens
-from .prompts import system_for
+from .prompts import dated, system_for
 
 WORKER_SYSTEM = """You are one agent in a team working on a larger task. Do only your own subtask,
 completely, and nothing else. Other agents handle the other parts.
@@ -78,6 +81,7 @@ class SubtaskRecord:
     latency_ms: int = 0
     started_at: float = 0.0
     finished_at: float = 0.0
+    stronger: bool = False             # only done after its label was raised, so by a stronger model than planned
     attempts: list[Attempt] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -105,7 +109,23 @@ async def run_with_buddy(sub: Subtask, rec: SubtaskRecord, pool: ContextPool, ru
     rec.model, rec.why = sub.agent, outcome.why
     rec.status = "done" if outcome.ok else "failed"
     if outcome.ok:
-        pool.add_result(sub.id, outcome.text, {"agent": sub.agent})
+        pool.add_result(sub.id, outcome.text, {"agent": sub.agent}, data=True)
+
+
+def worker_messages(context: str, today: str = "") -> list[dict]:
+    """What an agent is sent: its role, the date, and its slice of the pool."""
+    return [{"role": "system", "content": system_for(dated(WORKER_SYSTEM, today), context)}, {"role": "user", "content": context}]
+
+
+def keep_answer(pool: ContextPool, subtask_id: str, text: str, context: str, **meta: Any) -> None:
+    """Put an agent's answer and its FACT lines into the pool. A line that it only quotes from its `context` is no
+    decision. When the context held reference data, whatever the agent writes may come from there, in any wording:
+    then all of it goes to the others as data too."""
+    given, shown_data = " ".join(context.split()).casefold(), CONTEXT_OPEN in context
+    facts = [f for f in FACT_RE.findall(text) if " ".join(f.split()).casefold() not in given]
+    for fact in facts:
+        pool.add_fact(fact, source=subtask_id, data=shown_data)
+    pool.add_result(subtask_id, FACT_RE.sub("", text).strip(), {**meta, "facts": facts}, data=shown_data)
 
 
 def escalation_ladder(sub: Subtask, mode: str) -> list[tuple[str, Optional[str], Optional[str]]]:
@@ -157,8 +177,10 @@ async def run_plan(
     on_event=None,
     buddy_runner: Optional[BuddyRunner] = None,
     time_limit_s: Optional[float] = None,
+    today: str = "",
 ) -> dict[str, SubtaskRecord]:
-    """`time_limit_s`: when it is over, what is finished stays and the rest is recorded as failed."""
+    """`time_limit_s`: when it is over, what is finished stays and the rest is recorded as failed. `today`: the
+    date, which every agent is told."""
     budget = budget or Budget()
     records = {s.id: SubtaskRecord(s.id, s.title, s.task_type, s.difficulty, list(s.depends_on))
                for s in plan.subtasks}
@@ -189,8 +211,7 @@ async def run_plan(
                     return
                 context = pool.build_context(sub.instruction, sub.depends_on, context_budget_tokens)
                 rec.context_tokens = estimate_tokens(context)
-                messages = [{"role": "system", "content": system_for(WORKER_SYSTEM, context)},
-                            {"role": "user", "content": context}]
+                messages = worker_messages(context, today)
                 rec.started_at = loop.time()
                 notify("start", rec)
                 for step, (step_mode, task_type, difficulty) in enumerate(escalation_ladder(sub, mode)):
@@ -214,13 +235,8 @@ async def run_plan(
                         if rec.task_type and rec.difficulty:
                             rec.why = explain(await router.suggest(rec.task_type, rec.difficulty, step_mode), call.model)
                         rec.why = rec.why or f"FloRouter cause: {call.cause}"
-                        # A line quoted from what it was given (a file may hold "FACT: ...") is data, not a decision.
-                        given = " ".join(context.split()).casefold()
-                        facts = [f for f in FACT_RE.findall(call.text) if " ".join(f.split()).casefold() not in given]
-                        for fact in facts:
-                            pool.add_fact(fact, source=sub.id)
-                        text = FACT_RE.sub("", call.text).strip()
-                        pool.add_result(sub.id, text, {"model": call.model, "facts": facts})
+                        rec.stronger = (step_mode, difficulty) != (mode, sub.difficulty)
+                        keep_answer(pool, sub.id, call.text, context, model=call.model)
                         rec.status = "done"
                         break
                     if budget.exhausted:

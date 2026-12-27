@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Protocol
@@ -19,6 +20,9 @@ import httpx
 
 DEFAULT_URL = "http://127.0.0.1:8300"
 APP = "flobrain"
+# The trace id of the request that is being answered (baseline rule 9: one trace id, end to end). The pipeline sets it once
+# and it rides along with every call. A context variable, so that requests that run side by side each keep their own.
+TRACE_ID: ContextVar[str] = ContextVar("floorch_trace_id", default="")
 
 
 @dataclass
@@ -82,6 +86,8 @@ class FloRouterClient:
         meta: dict[str, Any] = {"app": APP, "mode": mode}
         if private:
             meta["private"] = True
+        if TRACE_ID.get():                   # FloRouter does not read it: it goes on to LiteLLM with the rest of the metadata
+            meta["trace_id"] = TRACE_ID.get()
         if task_type:
             meta["task_type"] = task_type
             if difficulty:

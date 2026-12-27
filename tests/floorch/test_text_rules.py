@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -11,8 +12,8 @@ from floorch.contracts import AccessScope, ChatRef, Turn
 from floorch.memory import router
 from floorch.settings import RetrievalSettings
 from floorch.textutil import (
-    MAX_PARTS, asked_parts, content_stems, exact_phrases, is_small_talk, keyword_query, loose_ends, points_back,
-    asks_when, only_tells, says_little, split_parts, start_and_end, stem, words,
+    MAX_CLAUSES, MAX_PARTS, asked_parts, clauses, content_stems, exact_phrases, is_small_talk, keyword_query, loose_ends, points_back,
+    asks_when, only_tells, says_little, says_nothing_new, sentences, split_parts, start_and_end, stem, words,
 )
 
 CFG = RetrievalSettings()
@@ -49,6 +50,44 @@ def test_the_parts_of_a_message(text, count):
     assert len(parts(text)) == count, parts(text)
 
 
+@pytest.mark.parametrize("text, count", [
+    ("whats the score of A-17. who takes the dog", 2), ("What is the score of A-17. Who takes the dog?", 2),         # an id ends a sentence
+    ("is it ok. who takes the dog", 2), ("We start at 5. Who drives?", 2), ("wait... who drives", 2), ("no. where is the camp", 2),
+    ("Ask Dr. Hale about v1.2 of the plan", 1), ("ask dr. hale and mr. khan", 1), ("Ask J. Novak about it", 1), ("see no. 7 of the list", 1),
+    ("bring shoes, water, etc. and a towel", 1), ("we meet at 7 a.m. on friday", 1), ("the camp, i.e. the one in May, is full", 1),
+    ("What?! Who takes the dog", 2), ("really?? when", 2), ("2. when is the camp", 1), ("1. the budget\n2. the camp\n3. the key", 3), ("1) how much is left 2) when is the camp 3) who drives", 3),
+    ("1. 2. 2027 is the date of the camp", 1), ("we leave on 1. 2. 2027. who drives", 2)])
+def test_where_a_sentence_ends(text, count):
+    found = sentences(text)
+    assert len(found) == count, found
+    assert set("".join(found).replace(" ", "")) <= set(text) and all(s == " ".join(s.split()) for s in found)
+
+
+@pytest.mark.parametrize("first", ["whats the score of A-17", "how much were the shirts", "did we agree on a date", "is the hall open", "check the invoice 4471-B"])
+@pytest.mark.parametrize("second", ["when is the camp", "who takes the dog", "can u find my exam date", "remind me of the door code"])
+@pytest.mark.parametrize("typed", ["{0}. {1}", "{0}? {1}?", "{0}\n{1}", "{0} and {1}", "hi. {0}. {1}, thanks"])
+def test_two_wishes_are_two_parts_however_they_are_typed(first, second, typed):
+    found = parts(typed.format(first, second))
+    assert len(found) == 2 and first in found[0] and second in found[1]
+
+
+@pytest.mark.parametrize("text, count", [
+    ("Compare the fatigue score of A-17 and A-09 from last week.", 1), ("Show me the score of A-17 and A-09 and A-23", 1),
+    ("Give me the fatigue score and the heart rate trend of A-17 and A-09 in a table.", 2)])
+def test_a_list_of_people_is_not_cut(text, count):
+    assert len(parts(text)) == count and parts(text)[-1].count("A-") == text.count("A-")
+
+
+@pytest.mark.parametrize("pasted", [", ".join(f"item{n} price" for n in range(8000)), "." * 40000, "a." * 20000, " " * 40000, "\n" * 40000,
+                                    "no. 7 " * 8000, "e.g. " * 12000, "!?" * 20000, "1) " * 15000, "and " * 15000, "when is " * 8000, "x" * 40000, "ok " * 15000, "( & " * 9000])
+def test_a_pasted_text_is_read_in_no_time_whatever_it_holds(pasted):
+    text = f"{pasted}, when is the camp?"
+    started = time.perf_counter()
+    assert "when is the camp?" in " ".join(parts(text)) and len(clauses(text, CFG.stopwords)) <= MAX_CLAUSES
+    loose_ends(text, CFG.stopwords, CFG.request_cues), is_small_talk(text, CFG.small_talk, CFG.stopwords), points_back(text, CFG.back_words)
+    assert time.perf_counter() - started < 3                                    # a rule that reads all of it at every sign takes minutes
+
+
 def test_what_cannot_stand_alone_stays_with_the_question_before_it():
     assert parts("What is the score of A-17? Why?") == ["What is the score of A-17? Why?"]
 
@@ -82,8 +121,16 @@ def test_a_second_wish_said_in_passing_is_never_taken_for_background(text):
     ("and for A-09?", True), ("what about A-09?", True), ("is that high?", True), ("and why?", True),
     ("and when is the training camp?", False), ("INV-2031", False), ("What is the score of A-17?", False),
     ("why?", True), ("since when?", True), ("and last week?", True), ("what about next month?", True), ("What is INV-2031?", False)])
-def test_a_message_that_cannot_be_placed_on_its_own(text, little):
-    assert says_little(text, CFG.back_words, CFG.stopwords) is little
+@pytest.mark.parametrize("opening", ["", "ok ", "cool, ", "hmm ", "thanks! ", "thank you so much, ", "never mind, ", "alright, "])
+def test_a_message_that_cannot_be_placed_on_its_own(text, little, opening):
+    assert says_little(opening + text, CFG.back_words, CFG.stopwords) is little
+    assert points_back(opening + text, CFG.back_words) is points_back(text, CFG.back_words)
+
+
+@pytest.mark.parametrize("text, nothing", [("Interesting.", True), ("Ok, understood.", True), ("Nice work.", True), ("And the garage rules.", False),
+                                           ("A-17", False), ("why though", False)])
+def test_a_sentence_without_a_word_of_its_own(text, nothing):
+    assert says_nothing_new(text, CFG.stopwords) is nothing
 
 
 @pytest.mark.parametrize("text", ["Wann ist meine Hausaufgabe f\u00e4llig?", "Ay\u015fenur'un toplant\u0131s\u0131 ne zaman?",
@@ -109,7 +156,10 @@ def test_a_typed_operator_cannot_reach_the_keyword_search():
 
 
 @pytest.mark.parametrize("text, talk", [("Thanks!", True), ("ok, good night", True), ("Hello", True), ("yes", False), ("", False),
-                                        ("Hello, when is my exam?", False), ("good exam results", False)])
+                                        ("Hello, when is my exam?", False), ("good exam results", False), ("see you later", True),
+                                        ("How much is it?", False), ("How much is it", False), ("hello, who am I", False),       # these ask
+                                        ("Did we get the ok", False), ("What do I have in the morning", False), ("Thanks, and when is it", False),
+                                        ("ok will do", True), ("good morning, tell me everything", False), ("am I good", False)])
 def test_small_talk(text, talk):
     assert is_small_talk(text, CFG.small_talk, CFG.stopwords) is talk
 

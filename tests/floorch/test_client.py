@@ -7,7 +7,10 @@ import json
 import httpx
 
 from floorch.client import FloRouterClient
-from floorch.contracts import ModelInfo, keep_local
+from floorch.contracts import ModelInfo, Session, keep_local
+from floorch.pipeline import handle_request
+
+from .test_pipeline import Memory
 
 LOCAL = ModelInfo("local", 32000, external=False, max_data_class=3)
 OUTSIDE = ModelInfo("outside", 32000, max_data_class=2)
@@ -41,6 +44,31 @@ def test_on_a_local_path_the_request_is_marked_private():
 def test_other_requests_carry_no_private_field():
     _, body = send(OUTSIDE)
     assert "private" not in body["metadata"]
+
+
+def test_every_model_call_names_the_trace_of_its_own_request():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((str(body["messages"]), body["metadata"].get("trace_id")))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+
+    async def go():
+        client = FloRouterClient("http://florouter.test", key="app-key")
+        client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        def ask(word):
+            return handle_request(f"When is the {word} meeting planned?", Session(1, model=OUTSIDE), router=client, memory=Memory(),
+                                  trace_id=f"trace-{word}")
+        await asyncio.gather(ask("garage"), ask("garden"))
+        await ask("office")
+        await client.chat([{"role": "user", "content": "no request"}], mode="eco", task_type=None, difficulty=None, max_tokens=9)
+        await client.close()
+    asyncio.run(go())
+    assert len(seen) >= 7, "a plan and an answer for each of the three, two of them side by side, and one call outside of them"
+    for shown, trace in seen:
+        assert trace == next((f"trace-{word}" for word in ("garage", "garden", "office") if word in shown), None)
 
 
 def test_when_florouter_refuses_a_private_request_nothing_else_is_tried():

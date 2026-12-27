@@ -12,6 +12,7 @@ from .memory_fakes import (
 
 from floorch.contracts import D1, D3, SPACES, ChatRef, ContextItem, Hit, MemoryPlan, ModelInfo, Summary, Trail, Turn
 from floorch.memory import history, rerank, router, search
+from floorch.memory.match import Matcher
 from floorch.memory.budget import ceiling, covered, cut_to_tokens, enough, fit, tokens_of
 from floorch.settings import RetrievalSettings
 
@@ -67,30 +68,30 @@ def _item(id_: str, text: str, score: float, tokens: int = 10, query: str = "") 
 def test_fit_keeps_what_is_relevant_and_fits():
     ranked = [_item("a", "atlas project ships in march", 0.9, 60), _item("b", "atlas project budget", 0.8, 50),
               _item("c", "atlas project owner", 0.7, 30), _item("d", "weather", 0.3), _item("e", "noise", 0.1)]
-    result = fit(ranked, 100, ["atlas project"], cfg=CFG)
+    result = fit(ranked, 100, ["atlas project"], match=Matcher(CFG))
     assert [i.id for i in result.kept] == ["a", "c"]          # b did not fit, the smaller c still went in
     assert [i.id for i in result.over_budget] == ["b"]        # d and e are not relevant: not reported
     assert result.tokens == 90
-    assert fit(ranked, 0, ["atlas project"], cfg=CFG).kept == []
-    assert fit([], 100, ["atlas project"], cfg=CFG).kept == []
+    assert fit(ranked, 0, ["atlas project"], match=Matcher(CFG)).kept == []
+    assert fit([], 100, ["atlas project"], match=Matcher(CFG)).kept == []
 
 
 def test_fit_keeps_the_best_hit_for_each_part():
     ranked = [_item("a", "atlas project ships in march", 0.95), _item("b", "annual leave policy is 25 days", 0.25)]
     parts = ["when does the atlas project ship", "what is the annual leave policy"]
-    assert [i.id for i in fit(ranked, 100, parts, cfg=CFG).kept] == ["a", "b"]
-    assert [i.id for i in fit(ranked, 100, parts[:1], cfg=CFG).kept] == ["a"]
+    assert [i.id for i in fit(ranked, 100, parts, match=Matcher(CFG)).kept] == ["a", "b"]
+    assert [i.id for i in fit(ranked, 100, parts[:1], match=Matcher(CFG)).kept] == ["a"]
 
 
 def test_enough_needs_the_top_score_and_every_part():
     parts = ["when does the atlas project ship", "what is the annual leave policy"]
     one = [_item("a", "atlas project ships in march", 0.95)]
-    assert covered(parts, one, cfg=CFG) == [True, False]
-    assert not enough(covered(parts, one, cfg=CFG), one, cfg=CFG)
+    assert covered(parts, one, match=Matcher(CFG)) == [True, False]
+    assert not enough(covered(parts, one, match=Matcher(CFG)), one, cfg=CFG)
     both = one + [_item("b", "annual leave policy is 25 days", 0.5)]
-    assert enough(covered(parts, both, cfg=CFG), both, cfg=CFG)
+    assert enough(covered(parts, both, match=Matcher(CFG)), both, cfg=CFG)
     weak = [_item("a", "atlas project ships in march", 0.4), _item("b", "annual leave policy is 25 days", 0.4)]
-    assert not enough(covered(parts, weak, cfg=CFG), weak, cfg=CFG)
+    assert not enough(covered(parts, weak, match=Matcher(CFG)), weak, cfg=CFG)
     assert not enough([], [], cfg=CFG)
 
 
@@ -98,12 +99,12 @@ def test_a_part_is_covered_by_a_strong_hit_of_its_own_query_only():
     parts = ["when does the atlas project ship", "what is the annual leave policy"]
     whole = "when does the atlas project ship and what is the annual leave policy"
     own = [_item("x", "no shared words here", 0.9, query="annual leave policy")]
-    assert covered(parts, own, cfg=CFG) == [False, True]
-    assert covered(parts, [_item("x", "no shared words here", 0.9, query=whole)], cfg=CFG) == [False, False]
+    assert covered(parts, own, match=Matcher(CFG)) == [False, True]
+    assert covered(parts, [_item("x", "no shared words here", 0.9, query=whole)], match=Matcher(CFG)) == [False, False]
     reworded = f"{parts[1]} of atlas"                                                        # it still holds words of both
-    assert covered(parts, [_item("x", "no shared words here", 0.9, query=reworded)], cfg=CFG) == [False, False]
+    assert covered(parts, [_item("x", "no shared words here", 0.9, query=reworded)], match=Matcher(CFG)) == [False, False]
     weak = [_item("x", "no shared words here", 0.3, query="annual leave policy")]
-    assert covered(parts, weak, cfg=CFG) == [False, False]
+    assert covered(parts, weak, match=Matcher(CFG)) == [False, False]
 
 
 # --- history ----------------------------------------------------------------------------------
@@ -220,11 +221,11 @@ def test_a_store_that_repeats_a_page_cannot_loop_the_reader():
 
 # --- plan -------------------------------------------------------------------------------------
 
-def _plan(question, scope=None, chat=None, model_router=None, allowed=None, round_no=0, typed=None, cfg=CFG):
+def _plan(question, scope=None, chat=None, model_router=None, allowed=None, round_no=0, cfg=CFG, **more):
     scope = scope or main_scope()
     allowed = router.allowed_indexes(scope, chat, cfg) if allowed is None else allowed
-    return run(router.plan(question, scope, chat, typed=typed, router=model_router, cfg=cfg, round_no=round_no,
-                           allowed=allowed, timeout_s=5.0))
+    return run(router.plan(question, scope, chat, router=model_router, cfg=cfg, round_no=round_no, allowed=allowed,
+                           timeout_s=5.0, **more))
 
 
 def test_allowed_indexes_follow_the_rules():
@@ -322,12 +323,22 @@ def test_history_is_searched_only_when_the_question_points_back():
 def test_a_later_round_searches_everything_allowed_with_more_rows():
     model = ScriptedRouter(plan=json.dumps({"indexes": ["knowledge"], "spaces": ["work"], "queries": ["leave days"]}))
     scope = buddy(("academics", "work"))
-    plan, _, _ = _plan("annual leave policy", scope=scope, model_router=model, round_no=1, typed=LONG)
+    later = {"scope": scope, "round_no": 1, "missing": ["annual leave policy"]}
+    plan, _, _ = _plan(LONG, model_router=model, **later)
     assert plan.indexes == ["memories", "knowledge"] and plan.spaces == ["academics", "work"]
-    assert plan.k == CFG.k_per_search and plan.queries == [LONG, "leave days"]
+    assert plan.k == CFG.k_per_search and plan.queries == [LONG, "annual leave policy", "leave days"]
     assert model.bodies("plan")[0]["question"] == "annual leave policy"
-    rules = _plan("annual leave policy", scope=scope, round_no=1, typed=LONG)[0]
+    rules = _plan(LONG, **later)[0]
     assert rules.queries == [LONG, "annual leave policy"] and rules.spaces == ["academics", "work"]
+
+
+def test_the_missing_parts_come_right_after_the_typed_question_whatever_the_model_writes():
+    model = ScriptedRouter(plan=json.dumps({"indexes": [], "queries": ["q1", "LEAVE policy", "q2", "q3", "q4"]}))
+    parts = ["leave  policy", "who fixes the " + "kitchen " * 90 + "sink"]
+    queries = _plan(LONG, model_router=model, round_no=1, missing=parts)[0].queries
+    assert queries[:2] == [LONG, "leave policy"] and queries[3:] == ["q1", "q2"], "each part once, and never more than five"
+    assert queries[2].startswith("who fixes the") and queries[2].endswith("sink") and len(queries[2]) < 320
+    assert _plan(LONG, round_no=1, missing=parts)[0].queries == queries[:3]
 
 
 def test_nothing_allowed_or_an_empty_question_plans_no_search():
@@ -346,14 +357,17 @@ def test_every_query_runs_both_searches_on_every_planned_index():
     memory = FakeMemory()
     plan = MemoryPlan(["memories", "knowledge"], ["work", "other"], ["Invoice INV-2031 status", "atlas project"], k=7)
     outcome = _search(memory, plan)
-    assert outcome.ran == 8 and outcome.failed == 0 and len(memory.searches) == 8
+    assert outcome.ran == 10 and outcome.failed == 0 and len(memory.searches) == 10
     assert {(s["index"], s["way"]) for s in memory.searches} == {
         (i, w) for i in ("memories", "knowledge") for w in ("meaning", "keyword")}
     assert all(s["k"] == 7 for s in memory.searches)
     assert all(s["spaces"] == ["work", "other"] for s in memory.searches if s["index"] == "memories")
     assert all(s["spaces"] is None for s in memory.searches if s["index"] == "knowledge")
     keyword = [s["query"] for s in memory.searches if s["way"] == "keyword" and s["index"] == "memories"]
-    assert keyword == ['"INV-2031" or invoice or status', "atlas or project"]
+    assert keyword == ['"INV-2031" or invoice or status', "atlas or project", '"INV-2031"'], "the code is also looked for alone"
+    assert {(r.way, r.number) for r in outcome.lists} == {("meaning", 1), ("keyword", 1), ("meaning", 2), ("keyword", 2), ("keyword", 0)}
+    lookup = FakeMemory()
+    assert _search(lookup, MemoryPlan(["memories"], ["work"], ["INV-2031"], k=5)).ran == 2, "a question that is only a code: once"
 
 
 def test_a_search_that_already_ran_is_not_run_again_unless_it_asks_for_more_rows():
@@ -433,7 +447,8 @@ def _candidates(n: int, text: str = "the atlas project ships in march") -> list[
 
 
 def _order(candidates, model_router, question="when does the atlas project ship", cfg=CFG, timeout_s=5.0):
-    return run(rerank.order(question, candidates, router=model_router, cfg=cfg, timeout_s=timeout_s))
+    made = run(rerank.order(question, candidates, router=model_router, match=Matcher(cfg), timeout_s=timeout_s))
+    return made.scored, made.call, made.fallback
 
 
 def test_at_most_forty_candidates_each_cut_to_about_300_tokens():

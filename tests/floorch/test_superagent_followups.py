@@ -8,13 +8,14 @@ from dataclasses import replace
 
 import pytest
 
-from floorch.contracts import ROLE_ROUTE_CONFIRM, ChatRef, ModelInfo, Turn
+from floorch.contracts import GENERAL, ROLE_ROUTE_CONFIRM, ChatRef, ModelInfo, Turn
 from floorch.settings import DEFAULTS
 from floorch.superagent import route
-from floorch.superagent.routing import REGISTRY_DOWN
+from floorch.superagent.routing import REGISTRY_DOWN, question_for
+from floorch.superagent.runner import clearance, worded
 from floorch.textutil import content_stems
 
-from .superagent_fakes import FakeBuddies, FakeEmbedder, FakeMemory, FakeRouter, run, service, session, state, steps_json
+from .superagent_fakes import FakeBuddies, FakeEmbedder, FakeMemory, FakeRouter, class_a, run, service, session, state, steps_json
 
 STOP = DEFAULTS.retrieval.stopwords
 CHAT = ChatRef("brain", "c1", turn_count=2)
@@ -27,6 +28,13 @@ def go(message, *, router=None, offers=(ENGINE, TYRES), turns=(), memory=None, b
     decision, _, calls = run(route(message, session(chat=CHAT, **session_args), state(), buddies=buddies, router=router,
                                    embedder=FakeEmbedder(), memory=memory))
     return decision, calls, memory
+
+
+def told(decision, message, offers=(ENGINE, TYRES)):
+    """What each buddy is sent, by the same gate that the runner uses."""
+    known = {o.manifest.id: o for o in offers}
+    steps = [(s.buddy, s.ask, s.follows) for s in decision.steps] or [(decision.chosen, decision.ask or message, decision.follows)]
+    return {buddy: worded(ask, follows, clearance(known[buddy]))[0] for buddy, ask, follows in steps if buddy}
 
 
 def answered(text, *, by=(), asked="check engine temperature of CAR-17", both=False, label=0):
@@ -135,13 +143,115 @@ def test_a_short_reply_goes_to_the_buddy_that_asked():
     assert go("What is INV-2031?", turns=turns)[0].chosen is None                     # a question is not a reply
 
 
+ASKED = answered("Which car do you mean?", by=("engine",), asked="check engine temperature")
+
+
+@pytest.mark.parametrize("reply", ["CAR-17", "CAR-17, thanks", "thanks, CAR-17", "CAR-17?", "Show me CAR-17", "Can you take CAR-17?", "Check CAR-17 please",
+                                   "Let's take CAR-17", "do CAR-17 first", "I mean CAR-17", "the second one", "the blue one from Monday", "ok", "yes please"])
+@pytest.mark.parametrize("router", [None, "none fits"])
+def test_a_natural_reply_reaches_the_buddy_that_asked(reply, router):
+    decision, _, _ = go(reply, turns=ASKED, router=confirm() if router else None)
+    assert decision.chosen == "engine" and decision.rest == ""
+
+
+@pytest.mark.parametrize("message", ["thanks!", "never mind", "forget it", "What is INV-2031?", "When does the garage open on Friday?",
+                                     "forget it. when does the garage open on friday", "never mind, when does the garage open on friday"])
+def test_what_ends_the_matter_or_asks_something_new_is_no_reply(message):
+    assert go(message, turns=ASKED)[0].chosen is None
+
+
+@pytest.mark.parametrize("message", ["CAR-17. And when does the garage open on Friday?", "CAR-17, and when does the garage open on Friday?",
+                                     "It is CAR-17. when does the garage open on friday", "CAR-17\nWhen does the garage open on Friday?"])
+@pytest.mark.parametrize("router", [None, "none fits"])
+def test_a_reply_and_a_new_question_in_one_message_both_find_their_way(message, router):
+    decision, _, _ = go(message, turns=ASKED, router=confirm() if router else None)
+    assert [s.buddy for s in decision.steps] == ["engine"] and "CAR-17" in decision.steps[0].ask and "garage" not in decision.steps[0].ask
+    assert "garage open on" in decision.rest and "CAR-17" not in decision.rest
+
+
+# --- an answer that a buddy and general chat wrote together ------------------------------------------------
+
+MIXED = answered("Engine: 92 degrees. FloBrain: on Friday.", by=("engine", GENERAL), both=True,
+                 asked="Check the engine temperature of CAR-17, and when is the garage meeting?")
+
+
+@pytest.mark.parametrize("message", ["And where is it?", "Where is it?", "And who is there?", "What about next year?"])
+def test_a_follow_up_to_a_mixed_answer_is_in_doubt(message):
+    decision, _, _ = go(message, turns=MIXED)
+    assert ([s.buddy for s in decision.steps], decision.rest) == (["engine"], message)              # nobody to ask: both get it
+    router = confirm(rest=message)
+    decision, _, _ = go(message, turns=MIXED, router=router)
+    assert decision.chosen is None
+    earlier = json.loads(router.calls[0]["messages"][1]["content"])["earlier"]                       # it can see who answered what
+    assert "engine temperature" in earlier["answered_by"]["engine"] and "garage meeting" in earlier["answered_by"][GENERAL]
+
+
+def test_a_follow_up_to_a_mixed_answer_that_names_an_id_is_not():
+    decision, calls, _ = go("and for CAR-09?", turns=MIXED, router=FakeRouter())
+    assert (decision.chosen, decision.rest, calls) == ("engine", "", [])
+
+
+# --- what the team agreed is known to the memory, whatever its subject is --------------------------------
+
+@pytest.mark.parametrize("message", ["What did we agree on about the engine temperature check?", "did we decide on an engine temperature check"])
+def test_a_question_about_what_was_agreed_is_in_doubt(message):
+    assert [s.buddy for s in go(message)[0].steps] == ["engine"] and go(message)[0].rest == message
+    assert go(message, router=confirm(rest=message))[0].chosen is None
+    reader = class_a("engine", ("check engine temperature",), memory_read=("room",), opt_in=True)            # it can look for itself
+    assert go(message, offers=(reader,))[0].rest == ""
+
+
+def test_what_points_at_the_part_before_it_goes_where_that_part_goes():
+    twin = service("motor", ("check engine temperature",))
+    decision, _, _ = go("Check the engine temperature. And why? When is the garage meeting?", offers=(ENGINE, twin),
+                        router=confirm(("motor", "Check the engine temperature."), rest="When is the garage meeting?"))
+    assert [(s.buddy, "And why?" in s.ask) for s in decision.steps] == [("motor", True)] and "why" not in decision.rest
+    decision, _, _ = go("Check the engine temperature of CAR-17. What about CAR-09 and CAR-11?", offers=(ENGINE, twin),
+                        router=confirm(("motor", "Check the engine temperature of CAR-17."), rest=""))
+    assert decision.chosen == "motor" and decision.steps == [] and decision.rest == ""                  # one buddy, the whole message
+    decision, _, _ = go("Check the engine temperature of CAR-17. What about CAR-09 and CAR-11? When is the garage meeting?", offers=(ENGINE, twin),
+                        router=confirm(("motor", "Check the engine temperature of CAR-17."), rest="When is the garage meeting?"))
+    assert [(s.buddy, "CAR-11" in s.ask) for s in decision.steps] == [("motor", True)] and decision.rest == "When is the garage meeting?"
+
+
+def test_an_id_that_general_chat_answered_is_not_handed_to_a_buddy():
+    turns = answered("Engine: 92 degrees. FloBrain: it is paid.", by=("engine", GENERAL), both=True,
+                     asked="Check the engine temperature, and is the invoice INV-2031 paid?")
+    decision, _, _ = go("and why? is it bad for the engine temperature?", turns=turns)
+    assert decision.chosen == "engine" and "INV-2031" not in repr(decision)
+
+
+def test_who_asked_is_unsure_when_general_chat_wrote_a_part():
+    turns = answered("Engine: 92 degrees. FloBrain: which meeting do you mean?", by=("engine", GENERAL), both=True, asked="check engine temperature")
+    decision, _, _ = go("the one on Friday", turns=turns)
+    assert [s.buddy for s in decision.steps] == ["engine"] and decision.rest == "the one on Friday"
+
+
+def test_a_polite_sentence_costs_no_second_answer():
+    for polite in ("Thanks, that helps.", "Interesting.", "Nice work.", "Ok, understood.", "Wow, that was fast."):
+        decision, _, _ = go(f"{polite} Check the engine temperature.", router=confirm(("engine", "Check the engine temperature"), rest=""))
+        assert (decision.chosen, decision.rest, decision.steps) == ("engine", "", []), polite
+
+
+def test_a_question_in_a_numbered_list_is_asked_once():
+    decision, _, _ = go("1. check the engine temperature\n2. when is the garage meeting\n3. what is the engine budget of the garage")
+    everything = " ".join([*(s.ask for s in decision.steps), decision.rest])
+    assert everything.count("garage meeting") == everything.count("engine budget") == 1
+
+
+def test_a_thanks_and_more_in_between_changes_nothing():
+    turns = [*AFTER, *(Turn(f"m{n}", n, "user" if n % 2 else "assistant", text, 0) for n, text in enumerate(("thanks!", "You are welcome.", "great", "Good."), 3))]
+    assert go("and for CAR-09?", turns=turns)[0].chosen == "engine"
+
+
 def test_a_follow_up_to_a_combined_answer_goes_to_each_with_its_own_earlier_part():
     turns = answered("Engine: 92 degrees. Tyres: 2 bar.", by=("engine", "tyres"),
                      asked="Check the engine temperature and measure the tyre pressure of CAR-17")
     decision, calls, _ = go("and for CAR-09?", turns=turns, router=FakeRouter())
     assert [s.buddy for s in decision.steps] == ["engine", "tyres"] and calls == []      # no confirm call: it could not know
-    assert all(s.ask.startswith("and for CAR-09?") for s in decision.steps)
-    assert "engine temperature" in decision.steps[0].ask and "tyre" not in decision.steps[0].ask
+    sent = told(decision, "and for CAR-09?")
+    assert all(ask.startswith("and for CAR-09?") for ask in sent.values())
+    assert "engine temperature" in sent["engine"] and "tyre" not in sent["engine"] and "tyre pressure" in sent["tyres"]
 
 
 @pytest.mark.parametrize("label", [1, 2, 3])
@@ -151,13 +261,16 @@ def test_an_earlier_message_above_the_ceiling_of_a_buddy_is_not_quoted_to_it(lab
     low = tuple(replace(o, ceiling=0) for o in (ENGINE, TYRES))
     for message in ("and for CAR-09?", "and measure the tyre pressure again?"):
         decision, _, _ = go(message, turns=turns, offers=low)
-        assert "follows on" not in json.dumps(decision.to_dict()) and "CAR-17" not in given(decision) + decision.ask
+        sent = " ".join(told(decision, message, low).values())
+        assert "engine" not in sent and "CAR-17" not in sent + given(decision) and "CAR-17" not in json.dumps(decision.to_dict())
 
 
 def test_a_new_ask_that_points_back_takes_the_id_of_the_message_before():
     turns = answered("It is 92 degrees.", by=("engine",))
-    assert go("and how is the tyre pressure?", turns=turns)[0].ask == "and how is the tyre pressure? (CAR-17)"
-    assert go("measure the tyre pressure", turns=turns)[0].ask == ""                  # it points at nothing
+    assert told(go("and how is the tyre pressure?", turns=turns)[0], "and how is the tyre pressure?") == {
+        "tyres": "and how is the tyre pressure? (CAR-17)"}
+    decision = go("measure the tyre pressure", turns=turns)[0]                        # it points at nothing
+    assert (decision.ask, decision.follows) == ("", ())
 
 
 def test_one_message_can_hold_a_follow_up_and_a_new_question():
@@ -196,9 +309,12 @@ def test_a_registry_that_is_down_is_in_the_decision(pinned):
 
 # --- in doubt: general chat gets it too, unless the confirm call says otherwise ---------------------------
 
+def confirm_raw(text):
+    return FakeRouter({ROLE_ROUTE_CONFIRM: text})
+
+
 def confirm(*steps, rest=None):
-    body = {"steps": [{"buddy": b, "ask": a} for b, a in steps]} | ({} if rest is None else {"rest": rest})
-    return FakeRouter({ROLE_ROUTE_CONFIRM: json.dumps(body)})
+    return confirm_raw(json.dumps({"steps": [{"buddy": b, "ask": a} for b, a in steps]} | ({} if rest is None else {"rest": rest})))
 
 
 AFTER = answered("It is 92 degrees.", by=("engine",))
@@ -273,5 +389,73 @@ def test_after_a_shared_answer_the_one_buddy_is_told_what_it_follows():
                      asked="Check the engine temperature, and when is my divorce hearing?")
     decision, _, _ = go("and for CAR-09?", turns=turns)
     assert decision.chosen == "engine" and decision.steps == []
-    assert decision.ask == "and for CAR-09? (This follows on from: Check the engine temperature)"
-    assert "divorce" not in json.dumps(decision.to_dict()) and go("and for CAR-09?", turns=AFTER)[0].ask == ""
+    assert told(decision, "and for CAR-09?") == {"engine": "and for CAR-09? (This follows on from: Check the engine temperature)"}
+    assert "divorce" not in json.dumps(decision.to_dict()) + repr(decision) and go("and for CAR-09?", turns=AFTER)[0].ask == ""
+
+
+@pytest.mark.parametrize("message", ["why not?", "since when?", "how do you know?"])
+def test_a_follow_up_that_names_nobody_says_who_was_named_last(message):
+    turns = [Turn("m1", 1, "user", "check engine temperature of CAR-17", 0), AFTER[1],
+             Turn("m3", 3, "user", "and why?", 0, buddy_id="engine"), Turn("m4", 4, "assistant", "It is old.", 0, "engine", ("engine",))]
+    decision, _, _ = go(message, turns=turns)
+    assert decision.chosen == "engine" and "CAR-17" in told(decision, message)["engine"]
+
+
+@pytest.mark.parametrize("message, chosen", [("and for CAR-09?", "engine"), ("When is the next garage meeting?", None)])
+def test_a_server_may_store_the_message_before_it_asks_for_the_answer(message, chosen):
+    before, after = go(message, turns=AFTER)[0], go(message, turns=AFTER + [Turn("m3", 3, "user", message)])[0]
+    assert before.chosen == after.chosen == chosen and before.to_dict() == after.to_dict()
+
+
+# --- a buddy that gets the question only ------------------------------------------------------------------
+
+HEALTH = service("health", ("what did my blood test show",), klass="C", ceiling=3)
+REMARKS = ["Omar was angry with me at work yesterday.", "Jana is getting a divorce.", "My sister moved in last week."]
+
+
+@pytest.mark.parametrize("remark", REMARKS)
+@pytest.mark.parametrize("answer", ["whole message", "question", "remark in the rest", "no json", None])
+@pytest.mark.parametrize("order", ["{0} What did my blood test show?", "What did my blood test show? {0}"])
+def test_a_class_c_buddy_never_gets_what_stands_beside_its_question(remark, answer, order):
+    message, question = order.format(remark), "What did my blood test show?"
+    router = {"whole message": confirm(("health", message), rest=""), "question": confirm(("health", question), rest=""),
+              "remark in the rest": confirm(("health", question), rest=remark), "no json": confirm_raw("no json"), None: None}[answer]
+    decision, _, _ = go(message, router=router, offers=(HEALTH, ENGINE))
+    assert told(decision, message, (HEALTH, ENGINE)) == {"health": question} and decision.question_only == ("health",)
+
+
+@pytest.mark.parametrize("remark", REMARKS)
+def test_nor_does_it_when_the_message_holds_a_second_wish(remark):
+    question, other = "What did my blood test show?", "When is the garage meeting?"
+    for says in (confirm(("health", f"{remark} {question}"), rest=other), confirm(("health", question), rest=other), None):
+        decision, _, _ = go(f"{remark} {question} {other}", router=says, offers=(HEALTH, ENGINE))
+        assert [(s.buddy, s.ask) for s in decision.steps] == [("health", question)] and other in decision.rest
+        assert decision.question_only == ("health",)
+
+
+def test_a_class_c_buddy_gets_its_question_as_typed_when_nothing_stands_beside_it():
+    decision, _, _ = go("What did my blood test show?", offers=(HEALTH,))
+    assert (decision.chosen, decision.ask, decision.question_only) == ("health", "", ())
+
+
+@pytest.mark.parametrize("remark", REMARKS)
+def test_a_correction_to_a_class_c_buddy_sends_the_question_only(remark):
+    decision, _, _ = run(route(f"{remark} What did my blood test show?", session(chat=CHAT), state(), buddies=FakeBuddies((HEALTH, ENGINE)),
+                               router=None, embedder=None, correction="health"))
+    assert (decision.method, decision.chosen, decision.ask, decision.question_only) == (
+        "corrected", "health", "What did my blood test show?", ("health",))
+
+
+def test_in_a_split_task_a_class_c_buddy_gets_the_users_own_question():
+    message = "Jana is getting a divorce. What did my blood test show? Write a letter to the school about the trip."
+    worded_by_manager = "Explain what the blood test shows. Background: Jana is getting a divorce."
+    assert question_for(HEALTH, worded_by_manager, message, DEFAULTS) == "What did my blood test show?"
+    assert question_for(ENGINE, worded_by_manager, message, DEFAULTS) == worded_by_manager
+    assert question_for(HEALTH, "Something else entirely", message, DEFAULTS) == ""
+
+
+def test_another_buddy_gets_what_was_told_also_when_general_chat_gets_it_too():
+    message = "CAR-17 was in the rain all night. Check the engine temperature."
+    for router in (None, confirm(("engine", "Check the engine temperature"), rest="CAR-17 was in the rain all night.")):
+        decision, _, _ = go(message, router=router)
+        assert "in the rain all night" in decision.steps[0].ask and "in the rain" in decision.rest

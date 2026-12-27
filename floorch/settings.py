@@ -69,6 +69,12 @@ class RetrievalSettings:
     enough_top_score: float = 0.60       # [start] "enough" rule: the top score to reach
     cover_min_overlap: float = 0.50      # [start] "enough" rule: share of a part's content words
     #                                              an item must hold to cover that part
+    exact_first: int = 20                # [start] so many rows that hold an id, a code or a quoted text of the question
+    #                                              are scored before their turn. Not all 40 places, because a
+    #                                              question may ask for something else too
+    cover_all_words: int = 2             # [start] ... and all of them when the part has only this many
+    cover_min_score: float = 0.50        # [start] ... from this score on: "about the same thing and helps",
+    #                                              as the reranker is told
     min_round_ms: int = 1200             # [start] do not start another round with less time left
     item_overhead_tokens: int = 12       # [start] tokens of the header line of one item
     thin_item_tokens: int = 25           # [start] a top memory this short is "thin" (guide p15)
@@ -91,6 +97,16 @@ class RetrievalSettings:
     own_words: tuple[str, ...] = (       # [start] a question with one of these is about the user or their team, so it is
         #                                  looked up even when the plan call says that nothing needs looking up
         "my", "mine", "our", "ours", "we", "us")
+    self_words: tuple[str, ...] = ("i", "me", "myself")      # [start] ... and so is a question in the first person
+    all_words: tuple[str, ...] = (       # [start] a question with one of these asks for all of something: every search brings
+        #                                  back as many rows as it may, and the reader is told when there may be more
+        "all", "every", "each", "everything", "everyone", "everybody", "list", "how many", "total")
+    whole_text_words: tuple[str, ...] = (     # [start] with one of these, a request that names a file of the chat is about
+        #                                       the whole of it, and not about something that stands in it
+        "summarise", "summarize", "summary", "translate", "translation", "proofread", "overview", "outline", "gist", "tldr",
+        "main points", "key points", "main ideas", "whole", "entire")
+    file_words: tuple[str, ...] = (      # [start] what a file of the chat is called when it is not named
+        "file", "files", "document", "documents", "attachment", "attachments", "attached", "upload", "uploaded", "pdf")
     past_cues: tuple[str, ...] = (
         "earlier", "before", "last time", "previously", "we discussed", "we talked", "you said",
         "i said", "i told you", "i mentioned", "remind me what", "as i said", "again", "ago")
@@ -111,7 +127,12 @@ class RetrievalSettings:
     small_talk: tuple[str, ...] = (      # [start] a message of only these words needs nothing looked up
         "hi", "hello", "hey", "thanks", "thank", "bye", "goodbye", "ok", "okay", "great", "cool", "nice", "perfect",
         "good", "morning", "afternoon", "evening", "night", "sure", "welcome", "got", "much", "very", "well", "done",
-        "see", "later", "sorry", "right", "fine", "lot", "lots", "never", "mind", "thx", "ty", "cheers")
+        "see", "later", "sorry", "right", "fine", "lot", "lots", "never", "mind", "thx", "ty", "cheers", "alright", "awesome",
+        "wow", "haha", "lol", "gn", "nvm", "forget", "hm", "hmm")
+    recall_words: tuple[str, ...] = (    # [start] a question with one of these is about what was agreed or said, which the
+        #                                  memory knows, whatever its subject is
+        "agree", "agreed", "agreement", "approve", "approved", "decide", "decided", "decision", "decisions", "discuss", "discussed",
+        "promise", "promised", "say", "says", "said", "told", "mention", "mentioned")
     stopwords: tuple[str, ...] = (
         "a", "an", "the", "and", "or", "but", "if", "then", "so", "of", "to", "in", "on", "at", "by",
         "for", "from", "with", "about", "as", "into", "is", "are", "was", "were", "be", "been", "am",
@@ -153,13 +174,38 @@ class SuperAgentSettings:
     compose_max_parallel: int = 3        # [start] composed buddy steps running at once
     answer_reserve_s: float = 10.0       # [start] kept back from the steps before an answer so that it can still
     #                                              be written: three 45 s hops do not fit one 60 s request in a row
+    stand_in_s: float = 18.0             # [start] kept back from a buddy that the router picked, so that general chat can
+    #                                              still look things up and answer when that buddy hangs
 
-    units: tuple[tuple[str, ...], ...] = (   # [start] names of the same unit, for the number check on a written answer
-        ("%", "percent"), ("sd", "sds"), ("bpm", "beats"), ("hz",), ("ms",), ("times",), ("second", "seconds", "sec", "secs", "s"),
-        ("minute", "minutes", "min", "mins"), ("hour", "hours", "h", "hr", "hrs"), ("day", "days"), ("week", "weeks"),
-        ("month", "months"), ("year", "years"), ("km",), ("m", "metre", "metres", "meter", "meters"), ("cm",), ("mm",),
-        ("kg",), ("g", "gram", "grams"), ("mg",), ("ml",), ("l", "litre", "litres", "liter", "liters"), ("kcal",),
-        ("euro", "euros", "eur"), ("dollar", "dollars", "usd"), ("point", "points"), ("degree", "degrees"))
+    units: tuple[tuple[str, ...], ...] = (   # [start] names of the same unit, for the number check on a written answer. A
+        #                                  unit that is missing here is still kept apart from every other word
+        ("%", "percent", "per cent"), ("point", "points"), ("times", "x"), ("rep", "reps", "repetition", "repetitions"),
+        ("sd", "sds", "standard deviation", "standard deviations"),
+        ("bpm", "beats per minute", "beats a minute", "beats/min", "beats"), ("hz", "hertz"),
+        ("ms", "millisecond", "milliseconds"), ("second", "seconds", "sec", "secs", "s"), ("minute", "minutes", "min", "mins"),
+        ("hour", "hours", "h", "hr", "hrs"), ("day", "days"), ("night", "nights"), ("week", "weeks"), ("month", "months"),
+        ("year", "years"), ("km", "kilometre", "kilometres", "kilometer", "kilometers"), ("km/h", "kmh", "kph"),
+        ("mile", "miles", "mi"), ("m", "metre", "metres", "meter", "meters"), ("foot", "feet", "ft"),
+        ("cm", "centimetre", "centimetres", "centimeter", "centimeters"),
+        ("mm", "millimetre", "millimetres", "millimeter", "millimeters"),
+        ("m2", "m\u00b2", "sqm", "square metre", "square metres", "square meter", "square meters"),
+        ("kg", "kilo", "kilos", "kilogram", "kilograms"), ("g", "gram", "grams"), ("mg", "milligram", "milligrams"),
+        ("mcg", "\u00b5g", "\u03bcg", "microgram", "micrograms"), ("lb", "lbs"), ("l", "litre", "litres", "liter", "liters"),
+        ("ml", "millilitre", "millilitres", "milliliter", "milliliters"), ("kcal", "kilocalorie", "kilocalories"),
+        ("\u00b0", "degree", "degrees"), ("\u00b0c", "degrees celsius", "celsius"),
+        ("\u00b0f", "degrees fahrenheit", "fahrenheit"), ("euro", "euros", "eur", "\u20ac"), ("dollar", "dollars", "usd", "$"),
+        ("pound", "pounds", "gbp", "\u00a3"), ("rupee", "rupees", "pkr", "inr", "\u20a8", "\u20b9"), ("lira", "liras", "try", "\u20ba"))
+    after_numbers: tuple[str, ...] = (       # [start] words that may follow a number and are not its unit, beside the stopwords
+        #                                  ("58 while resting"). "-ed" stands for every word that ends like this
+        "-ed", "-ing", "-ly", "st", "nd", "rd", "th", "above", "below", "over", "under", "higher", "lower", "more", "less", "fewer",
+        "up", "down", "versus", "vs", "against", "instead", "rather", "after", "before", "during", "while", "until", "between",
+        "within", "without", "per", "each", "every", "via", "across", "through", "around", "near", "off", "out", "because",
+        "although", "though", "however", "whereas", "today", "yesterday", "tomorrow", "tonight", "again", "already", "still",
+        "always", "ago", "later", "earlier", "last", "next", "both", "all", "even", "too", "very", "overall", "altogether",
+        "together", "alone", "means", "shows", "suggests", "indicates", "remain", "remains", "stay", "stays", "looks", "seems",
+        "appears", "counts", "fits", "stands", "lies", "falls", "fell", "rises", "rose", "comes", "came", "goes", "went", "gone",
+        "gives", "given", "makes", "made", "leaves", "left", "needs", "takes", "taken", "done", "read", "paid", "spent", "sold",
+        "sent", "lost", "won", "kept", "held", "shown")
 
     control_mode: str = "eco"            # [start] the confirm call: "one cheap model call" (11.3)
     control_task_type: str = "reasoning"
@@ -178,7 +224,11 @@ class PipelineSettings:
     worker_answer_tokens: int = 4000     # [start] as in the task splitter; less on a small window
     review_tokens: int = 6000            # [start] what the integrator reads of the parts, as in the task splitter
     pool_memory_share: float = 0.25      # [start] share of a worker's context for what FloBrain remembers
+    pool_chat_share: float = 0.5         # [start] of that, what the last turns of the chat may take, so that a long one
+    #                                              leaves room for the recalled items
     answer_max_tokens: int = 1500        # [start] output cap of a general-chat answer
+    website_message_tokens: int = 1000   # [start] longest message of an anonymous website visitor. The cap of what is
+    #                                              looked up (retrieval.website_cap_tokens) does not cover the message itself
 
 
 @dataclass(frozen=True)

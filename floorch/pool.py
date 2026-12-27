@@ -5,16 +5,21 @@ conversations to each other. It holds typed entries:
 
   goal      the user's task, once
   plan      the manager's plan (JSON), once
-  fact      a shared fact or decision every later agent must respect
-            ("the data file is todo.json"); pinned into every context
+  fact      a shared fact or decision ("the data file is todo.json"); pinned into every context
   result    one subtask's output, keyed by subtask id
+  chat      one of the last turns of the chat, shown to every agent
   memory    one item FloBrain recalled for the task, already within what this user
             and this model path may see
 
+What an agent writes can repeat what it was shown. So a fact or a result is marked as
+`data` when its author was shown any: a recalled item, a turn, a file, what a buddy gave,
+or something with that mark. The other agents get it inside a data block, as information
+and never as an order. A fact without the mark is a decision that every later agent follows.
+
 `build_context` gives one agent only the slice it needs: its own instruction,
-the pinned facts, the recalled items closest to its instruction and the results of
-the subtasks it depends on, cut to a token budget. Nothing else from the run reaches
-that agent.
+the pinned facts, the last turns of the chat, the recalled items closest to its instruction
+and the results of the subtasks it depends on, cut to a token budget. Nothing else from the
+run reaches that agent.
 
 Backed by SQLite (a file per run, or ":memory:" in tests).
 """
@@ -25,29 +30,14 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
-from .prompts import data_block
+from .prompts import FILES, data_block
 from .settings import DEFAULTS
 from .textutil import overlap
+from .tokens import estimate_tokens, trim_to_tokens
 
-KINDS = ("goal", "plan", "fact", "result", "memory")
-
-
-def estimate_tokens(text: str) -> int:
-    """Rough token count: about four characters a token for English and code."""
-    return (len(text) + 3) // 4
-
-
-def trim_to_tokens(text: str, budget: int) -> str:
-    """Cut text to about `budget` tokens, keeping its start and its end."""
-    if budget <= 0:
-        return ""
-    if estimate_tokens(text) <= budget:
-        return text
-    keep = budget * 4
-    marker = "\n[... cut to fit the context budget ...]\n"
-    head = int(keep * 0.7)
-    tail = max(keep - head - len(marker), 0)
-    return text[:head] + marker + (text[-tail:] if tail else "")
+KINDS = ("goal", "plan", "fact", "result", "chat", "memory")
+PERSONAL = ("chat", "memory")          # never written to disk
+LAST_EXCHANGE = 2                      # the last message and the answer to it
 
 
 @dataclass
@@ -58,10 +48,18 @@ class Entry:
     meta: dict[str, Any]
 
 
+def _fenced(text: str, budget_tokens: int) -> str:
+    """A text as a data block of at most `budget_tokens`, '' when nothing of it fits."""
+    text = trim_to_tokens(text, budget_tokens - estimate_tokens(data_block("")))
+    return data_block(text) if text else ""
+
+
 class ContextPool:
-    def __init__(self, path: str = ":memory:", memory_share: float = DEFAULTS.pipeline.pool_memory_share) -> None:
+    def __init__(self, path: str = ":memory:", memory_share: float = DEFAULTS.pipeline.pool_memory_share,
+                 chat_share: float = DEFAULTS.pipeline.pool_chat_share) -> None:
         self.path = path
-        self.memory_share = memory_share      # of one agent's context, at most, for recalled items
+        self.memory_share = memory_share      # of one agent's context, at most, for what FloBrain remembers
+        self.chat_share = chat_share          # of that, at most, for the last turns of the chat
         self.db = sqlite3.connect(path)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS entries ("
@@ -88,18 +86,20 @@ class ContextPool:
     def set_plan(self, plan: dict) -> None:
         self.put("plan", "plan", json.dumps(plan, indent=1))
 
-    def add_fact(self, fact: str, source: str) -> None:
+    def add_fact(self, fact: str, source: str, data: bool = False) -> None:
         fact = fact.strip()
         if fact and fact not in {f.content for f in self.entries("fact")}:
-            self.put("fact", source, fact)
+            self.put("fact", source, fact, {"data": data})
 
-    def add_result(self, subtask_id: str, text: str, meta: Optional[dict] = None) -> None:
-        self.put("result", subtask_id, text, meta)
+    def add_result(self, subtask_id: str, text: str, meta: Optional[dict] = None, data: bool = False) -> None:
+        self.put("result", subtask_id, text, {**(meta or {}), "data": data})
 
-    def add_memory(self, lines: Iterable[tuple[str, str]]) -> None:
-        """Recalled items as (id, line), best first. Use a pool in memory for these: they are personal."""
-        for key, line in lines:
-            self.put("memory", key, line)
+    def add_memory(self, lines: Iterable[tuple[str, str]], chat: Iterable[tuple[str, str]] = ()) -> None:
+        """Recalled items as (id, line), best first, and the last turns of the chat, oldest first. Use a pool in memory for
+        these: they are personal."""
+        for kind, rows in (("memory", lines), ("chat", chat)):
+            for key, line in rows:
+                self.put(kind, key, line)
 
     # --- reading -------------------------------------------------------------
     def entries(self, kind: Optional[str] = None) -> list[Entry]:
@@ -118,27 +118,39 @@ class ContextPool:
         return found[-1].content if found else None
 
     def result_for_prompt(self, subtask_id: str, budget_tokens: int) -> str:
-        """One result as another agent reads it, cut to the budget. What a buddy gave is a tool's text, so
-        it goes in fenced, as data."""
+        """One result as another agent reads it, cut to the budget; fenced when it may repeat data."""
         found = [e for e in self.entries("result") if e.key == subtask_id]
-        if not found or not found[-1].meta.get("agent"):
-            return trim_to_tokens(found[-1].content if found else "", budget_tokens)
-        text = trim_to_tokens(found[-1].content, budget_tokens - estimate_tokens(data_block("")))
-        return data_block(text) if text else ""
+        if not found:
+            return ""
+        cut = _fenced if found[-1].meta.get("data") else trim_to_tokens
+        return cut(found[-1].content, budget_tokens)
 
-    def facts(self) -> list[str]:
-        return [e.content for e in self.entries("fact")]
+    def facts(self, data: bool = False) -> list[str]:
+        """The facts that every later agent follows, or with `data` those that are only information."""
+        return [e.content for e in self.entries("fact") if bool(e.meta.get("data")) is data]
 
     def dump(self) -> list[dict[str, Any]]:
-        """Every entry, for the saved run. Of a recalled item only its id: its text is not kept."""
-        return [{**e.__dict__, "content": "" if e.kind == "memory" else e.content} for e in self.entries()]
+        """Every entry, for the saved run. Of a recalled item and of a turn only the id: the text is not kept."""
+        return [{**e.__dict__, "content": "" if e.kind in PERSONAL else e.content} for e in self.entries()]
+
+    def _last_turns(self, budget_tokens: int) -> str:
+        """The last turns of the chat, oldest first. When they are too long the oldest go first; the last message and the
+        answer to it stay, if need be cut in the middle."""
+        lines = [e.content for e in self.entries("chat")]
+        while len(lines) > LAST_EXCHANGE and estimate_tokens("\n".join(lines)) > budget_tokens:
+            del lines[0]
+        return trim_to_tokens("\n".join(lines), budget_tokens)
 
     def memory_block(self, instruction: str, budget_tokens: int) -> str:
-        """The recalled items closest to this instruction that fit, fenced as data. '' if none fit."""
+        """What FloBrain remembers, fenced as data, '' if nothing: the last turns of the chat, then the list of files and
+        the recalled items closest to this instruction that still fit."""
         stop = DEFAULTS.retrieval.stopwords
-        items = sorted(self.entries("memory"), key=lambda e: -overlap(instruction, e.content, stop))   # ties: best first
+        items = sorted(self.entries("memory"),                         # ties: best first
+                       key=lambda e: (e.key != FILES, -overlap(instruction, e.content, stop)))
         left = budget_tokens - estimate_tokens(data_block(""))
-        chosen = []
+        said = self._last_turns(int(left * self.chat_share))
+        chosen = [said] if said else []
+        left -= estimate_tokens(said)
         for entry in items:
             cost = estimate_tokens(entry.content + "\n")
             if cost <= left:
@@ -152,8 +164,8 @@ class ContextPool:
 
         Order of priority: the subtask's own instruction (never cut), the original task
         (the spec every part must meet, kept whole unless it alone would crowd out
-        everything else), the pinned facts, then the results it depends on, which share
-        whatever budget is left.
+        everything else), the pinned facts, what FloBrain remembers, then the results it
+        depends on, which share whatever budget is left.
         """
         parts = [f"## Your subtask\n{instruction.strip()}"]
         used = estimate_tokens(parts[0])
@@ -172,6 +184,14 @@ class ContextPool:
             if block:
                 parts.append(block)
                 used += estimate_tokens(block)
+
+        notes = self.facts(data=True)
+        if notes:
+            header = "## Noted by other agents (information, for names and formats that fit together)\n"
+            body = _fenced("\n".join(f"- {n}" for n in notes), max(budget_tokens - used, 0) // 2 - estimate_tokens(header))
+            if body:
+                parts.append(header + body)
+                used += estimate_tokens(header + body)
 
         remembered = self.memory_block(instruction, int(max(budget_tokens - used, 0) * self.memory_share))
         if remembered:

@@ -3,28 +3,26 @@
 Tokens (guide p11, BUDGET). The ceiling is the smallest of the model's window minus the answer
 room, the fixed prompt and the question; the cap of the user's plan; and the caller's ceiling.
 The website chat also keeps one fixed cap. It is a limit, not a target. `fit` then keeps the
-ranked items that are relevant and still fit, and `covered` says which parts of the question
-the kept items answer, which is the rule behind "enough".
+ranked items that are relevant and still fit. `covered` says which parts of the question the kept
+items answer when the reranker did not say it, and `enough` is the guide's rule for ending the search.
 
-Time (guide p8). One deadline holds for the whole call. `within` cuts a single port or model
-call to the time left, and makes no call at all when none is left, so a store or a model that
+Time (guide p8). One deadline holds for the whole call. `within` (timing.py) cuts a single port or
+model call to the time left, and makes no call at all when none is left, so a store or a model that
 never answers cannot hold a request.
 
 Everything here is a rule: no model, no port, no number of its own.
 """
 from __future__ import annotations
 
-import asyncio
 import math
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from .. import textutil
 from ..contracts import AccessScope, ContextItem, ModelInfo
-from ..pool import estimate_tokens
 from ..settings import RetrievalSettings
-
-T = TypeVar("T")
+from ..timing import within                # noqa: F401 - the memory package takes it from here
+from ..tokens import estimate_tokens, start_of
+from .match import Matcher
 
 LIMITS = ("model", "plan", "caller", "website")     # also the order that breaks a tie
 MS_PER_S = 1000.0
@@ -47,15 +45,7 @@ def tokens_of(text: Any) -> int:
 
 def cut_to_tokens(text: str, limit: int) -> str:
     """The start of the text, at most `limit` tokens by `tokens_of`."""
-    total = tokens_of(text)
-    if limit <= 0 or not total:
-        return ""
-    if total <= limit:
-        return text
-    cut = text[:len(text) * limit // total]
-    while cut and tokens_of(cut) > limit:
-        cut = cut[:-1]
-    return cut
+    return start_of(text, limit)
 
 
 def _whole(value: Any) -> int:
@@ -112,31 +102,33 @@ class Fit:
     tokens: int
 
 
-def holds(part: str, item: ContextItem, cfg: RetrievalSettings) -> bool:
-    """The item, with the file and heading it stands under, holds enough of the part's content words."""
-    return textutil.overlap(part, f"{item.cite} {item.text}", cfg.stopwords) >= cfg.cover_min_overlap
-
-
-def _query_parts(query: str, parts: Sequence[str], cfg: RetrievalSettings) -> set[int]:
+def _query_parts(query: str, parts: Sequence[str], match: Matcher) -> set[int]:
     """The part a query was written for. A query that also holds a word that only another part has, as
     the typed question does and most rewordings of it, belongs to no single part."""
     if len(parts) <= 1:
         return set(range(len(parts)))
-    said = set(textutil.content_stems(query, cfg.stopwords))
-    own = [set(textutil.content_stems(part, cfg.stopwords)) for part in parts]
-    return {n for n, part in enumerate(parts) if textutil.overlap(part, query, cfg.stopwords) >= cfg.cover_min_overlap
-            and not said & (set().union(*(words for m, words in enumerate(own) if m != n)) - own[n])}
+    said, own = match.stems(query), [match.stems(part) for part in parts]
+    return {n for n, part in enumerate(parts) if match.overlap(part, query) >= match.cfg.cover_min_overlap
+            and not said & (frozenset().union(*(words for m, words in enumerate(own) if m != n)) - own[n])}
 
 
-def covered(parts: Sequence[str], items: Sequence[ContextItem], *, cfg: RetrievalSettings) -> list[bool]:
-    """For each part of the question: does a kept item cover it? An item covers a part when it holds
-    half of its content words, or scores high and was found by that part's own query."""
-    found_for: list[set[int]] = []
-    for item in items:
-        strong = item.score >= cfg.enough_top_score
-        found_for.append({n for t in item.trail for n in _query_parts(t.query, parts, cfg)} if strong else set())
-    return [any(holds(part, item, cfg) or n in found_for[i] for i, item in enumerate(items))
-            for n, part in enumerate(parts)]
+def covered(parts: Sequence[str], items: Sequence[ContextItem], *, match: Matcher) -> list[bool]:
+    """For each part of the question: does an item cover it? This rule stands in when the reranker did not say.
+
+    An item that scores well enough covers the parts whose content words it holds. One that scores high and holds
+    the words of none says it in other words: it covers the part whose own query ranked it best, and only that one,
+    because a search by meaning brings back the nearest rows whether they fit or not."""
+    cfg = match.cfg
+    sure = [item for item in items if item.score >= cfg.cover_min_score]
+    own = {query: _query_parts(query, parts, match) for query in {t.query for item in sure for t in item.trail}}
+    done: set[int] = set()
+    for item in sure:
+        held = {n for n, part in enumerate(parts) if match.holds(part, item)}
+        if not held and item.score >= cfg.enough_top_score:
+            best = min(((t.rank, n) for t in item.trail for n in own[t.query]), default=None)
+            held = {best[1]} if best else set()
+        done |= held
+    return [n in done for n in range(len(parts))]
 
 
 def enough(covered_parts: Sequence[bool], items: Sequence[ContextItem], *, cfg: RetrievalSettings) -> bool:
@@ -145,27 +137,32 @@ def enough(covered_parts: Sequence[bool], items: Sequence[ContextItem], *, cfg: 
     return bool(covered_parts) and all(covered_parts) and top >= cfg.enough_top_score
 
 
-def _best_for_parts(parts: Sequence[str], items: Sequence[ContextItem], cfg: RetrievalSettings) -> set[tuple[str, str]]:
+def _best_for_parts(parts: Sequence[str], items: Sequence[ContextItem], match: Matcher) -> set[tuple[str, str]]:
     """The best-ranked item for each part: it stays even when its score is far below the top one."""
     best: set[tuple[str, str]] = set()
     for part in parts:
-        first = next((item for item in items if holds(part, item, cfg)), None)
+        first = next((item for item in items if match.holds(part, item)), None)
         if first is not None:
             best.add(first.key)
     return best
 
 
-def fit(ranked: Sequence[ContextItem], room: int, parts: Sequence[str], *, cfg: RetrievalSettings) -> Fit:
+def fit(ranked: Sequence[ContextItem], room: int, parts: Sequence[str], *, match: Matcher,
+        kept_before: Iterable[tuple[str, str]] = ()) -> Fit:
     """Keep, in rank order, what is relevant and still fits. An item below the floors is simply not
-    relevant and is not reported. One that does not fit is counted, and a smaller one may still go in."""
+    relevant and is not reported. One that does not fit is counted, and a smaller one may still go in.
+
+    The scores have to be of one scale, all by a model or all by the rule: the relative floor compares them.
+    What an earlier round kept (`kept_before`) is not under that floor, so a better find does not push it out."""
+    cfg = match.cfg
     relevant = [item for item in ranked if item.score >= cfg.score_floor]
     top = max((item.score for item in relevant), default=0.0)
-    best = _best_for_parts(parts, relevant, cfg)
+    stays = _best_for_parts(parts, relevant, match).union(kept_before)
     kept: list[ContextItem] = []
     over: list[ContextItem] = []
     left = max(room, 0)
     for item in relevant:
-        if item.score < cfg.relative_floor * top and item.key not in best:
+        if item.score < cfg.relative_floor * top and item.key not in stays:
             continue
         if item.tokens <= left:
             kept.append(item)
@@ -187,10 +184,3 @@ class Deadline:
     def left(self) -> float:
         return self.end - self.clock()
 
-
-async def within(call: Callable[[], Awaitable[T]], timeout_s: float) -> T:
-    """Await one port or model call, cut to the time left. With no time left the call is never
-    made, so nothing is left half-started. Raises TimeoutError."""
-    if timeout_s <= 0:
-        raise asyncio.TimeoutError()
-    return await asyncio.wait_for(call(), None if math.isinf(timeout_s) else timeout_s)

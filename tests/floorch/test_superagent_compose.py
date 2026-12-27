@@ -11,6 +11,8 @@ from floorch.superagent import USER_MESSAGES, compose_answer, handoff_summary, r
 from floorch.superagent.compose import NO_PARTS
 from floorch.superagent.runner import HOP_LIMIT_MESSAGE
 
+from floorch.tokens import estimate_tokens
+
 from .superagent_fakes import (
     FakeBuddies, FakeClock, FakeRouter, all_text, answer_interface, class_a, ok, run, service, session, settings_with,
     state,
@@ -285,7 +287,7 @@ def test_handoff_summary_holds_the_summary_and_evidence_ids_only():
     result = BuddyResult(buddy="neuro", status="ok", text=EEG_TEXT, envelope=envelope)
     assert handoff_summary(result) == f"{EEG_TEXT} (evidence: eeg:r-17)"
     long = BuddyResult(buddy="neuro", status="ok", text="word " * 5000)
-    assert len(handoff_summary(long)) <= 200 * 4 + 4
+    assert 100 < estimate_tokens(handoff_summary(long)) <= 201
     assert handoff_summary(gone("neuro", "TIMEOUT")) == "" and handoff_summary("junk") == ""
     assert handoff_summary(BuddyResult(buddy="neuro", status="abstained", text="x")) == ""
 

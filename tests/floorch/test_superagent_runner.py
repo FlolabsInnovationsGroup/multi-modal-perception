@@ -10,13 +10,14 @@ import pytest
 
 from floorch.contracts import (
     D0, D1, D2, D3, ENVELOPE_STATUSES, ERROR_CODES, ROLE_BUDDY_A, CallResult, ChatRef, ContextPackage, Envelope,
-    GatewayError, HistoryBlock, ModelInfo, Requirement, RetrievalLog, pairwise_id,
+    GatewayError, HistoryBlock, ModelInfo, Quote, Requirement, RetrievalLog, Turn, pairwise_id,
 )
 from floorch.superagent import USER_MESSAGES, run_buddy
 from floorch.superagent.runner import (
-    CONTEXT_MISSING, CUT_OFF_NOTE, FILES_UNREAD, HOP_LIMIT_MESSAGE, JOB_MESSAGE, TURNS_NOT_PASSED, TURNS_UNREAD,
-    conversation_for, envelope_problem,
+    CONTEXT_MISSING, CUT_OFF_NOTE, FILES_UNREAD, HOP_LIMIT_MESSAGE, JOB_MESSAGE, NOTHING, TURNS_NOT_PASSED, TURNS_UNREAD,
+    conversation_for, envelope_problem, worded,
 )
+from floorch.tokens import estimate_tokens
 
 from .superagent_fakes import (
     FakeBuddies, FakeClock, FakeContext, FakeMemory, FakeRouter, all_text, answer_interface, class_a, file, item, ok,
@@ -48,6 +49,44 @@ def gateway(**answers) -> FakeBuddies:
                            {"ref": "eeg:r-17", "label": "EEG report", "quality": "evaluated"}])),
                            HR: answers.get("hr", ok("Resting heart rate fell to 52 bpm.")),
                            "sleep.v1": ok("Sleep was fine.")})
+
+
+# --- the one gate for an earlier message -----------------------------------------------------------------
+
+SURGERY = Quote("Can A-17 train after the surgery in Basel?", ("A-17",), D1, "m1")
+
+
+@pytest.mark.parametrize("limit, returned, ask, quoted", [
+    (D1, (), "and for A-23? (This follows on from: Can A-17 train after the surgery in Basel?)", D1),
+    (D0, (), "and for A-23?", D0), (NOTHING, (), "and for A-23?", D0),                       # not cleared, or the question only
+    (D1, (Turn("m1", 1, "user", "...", buddy_id="recovery"),), "and for A-23?", D0)])          # it gets that turn back anyway
+def test_an_earlier_message_goes_only_to_a_reader_that_is_cleared_for_it(limit, returned, ask, quoted):
+    assert worded("and for A-23?", (SURGERY,), limit, returned) == (ask, quoted)
+
+
+def test_the_ids_named_last_go_through_the_same_gate_and_are_said_once():
+    named = Quote("", ("A-17", "A-18"), D1, "m1")
+    assert worded("why not?", (named,), D1) == ("why not? (A-17, A-18)", D1)
+    assert worded("why not?", (named,), D0) == ("why not?", D0)
+    assert worded("why not?", (Quote("Is A-17 fit?", ("A-17",), D0, "m3"), named), D1)[0] == "why not? (This follows on from: Is A-17 fit?) (A-18)"
+    assert worded("why not?", (Quote("Is A-17 fit?", (), None, "m3"),), D1) == ("why not?", D0)      # no label counts as D2
+
+
+@pytest.mark.parametrize("neuro, sent, quoted", [
+    (service("neuro", ceiling=D0), "and for A-23?", D0),
+    (service("neuro", ceiling=D2), "and for A-23? (This follows on from: Can A-17 train after the surgery in Basel?)", D1),
+    (service("neuro", klass="C", ceiling=D2), "and for A-23?", D0), (None, "and for A-23?", D0)])        # Class C, or not known
+def test_a_buddy_called_for_another_one_gets_only_what_it_is_cleared_for(neuro, sent, quoted):
+    buddies, router = gateway(), FakeRouter()
+    offers = {"neuro": neuro} if neuro else {}
+    asking = replace(recovery(), ceiling=D1)
+    result, _ = go(asking, ask="and for A-23?", buddies=buddies, router=router, follows=(SURGERY,), offers=offers)
+    by_interface = {interface: (payload, ctx) for interface, _, payload, ctx in buddies.calls}
+    payload, ctx = by_interface[EEG]
+    assert payload == {"message": sent} and ctx.quoted_class == quoted <= ctx.ceiling
+    assert ctx.ceiling == min(D1, neuro.ceiling if neuro else D1)                                        # the lowest in the chain
+    assert "surgery" not in json.dumps(by_interface[HR][0])                                                  # biomed is not known here
+    assert "surgery" in router.prompt_text() and result.data_class == D1                                    # the asking buddy may see it
 
 
 # --- Class B and C through the Gateway -----------------------------------------------------------------
@@ -232,7 +271,7 @@ def test_the_conversation_stays_inside_its_token_budget():
     memory = FakeMemory(turns=[turn(n, f"turn {n} " + "word " * 400, data_class=D0) for n in range(1, 30)])
     kept = run(conversation_for(service("neuro"), session(chat=CHAT), memory=memory))
     assert 0 < len(kept) <= 8 and [t.seq for t in kept] == sorted(t.seq for t in kept) and kept[-1].seq == 29
-    assert sum(len(t.text) for t in kept) <= 800 * 4 + 200
+    assert 400 < sum(estimate_tokens(t.text) for t in kept) <= 802
     assert run(conversation_for(service("neuro"), session(chat=None), memory=memory)) == ()
     assert run(conversation_for(service("neuro"), session(chat=CHAT), memory=None)) == ()
 

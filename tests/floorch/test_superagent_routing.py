@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
-from floorch.contracts import D1, ROLE_ROUTE_CONFIRM, BuddyOffer, CallResult, RouteDecision
+import pytest
+
+from floorch.contracts import (
+    D1, ROLE_ROUTE_CONFIRM, BuddyOffer, CallResult, ChatRef, Intent, ModelInfo, RouteDecision, Turn, buddy_scope,
+)
 from floorch.superagent import correct, route, usable
 from floorch.superagent.routing import GENERAL, emit
 
 from .superagent_fakes import (
-    FakeBuddies, FakeClock, FakeEmbedder, FakeRouter, all_text, class_a, run, service, session, settings_with, state,
+    FakeBuddies, FakeClock, FakeEmbedder, FakeMemory, FakeRouter, all_text, class_a, run, service, session, settings_with, state,
     steps_json,
 )
 
@@ -113,6 +118,29 @@ def test_a_buddy_the_user_may_not_open_is_never_chosen_by_intent():
     assert decision.chosen is None and decision.candidates == [] and "neuro" in offered
 
 
+# --- a buddy that is called by its name ----------------------------------------------------------------
+
+@pytest.mark.parametrize("message, chosen", [
+    ("Ask the Study Buddy about the trip.", "study"), ("Study Buddy, where do I start?", "study"), ("What does the study buddy say about it?", "study"),
+    ("Neuro: anything new on A-17?", "neuro"), ("ask neuro about A-17", "neuro"), ("hey sleep, how was it", "sleep"), ("@biomed what is new", "biomed"),
+    ("When does the study group meet in the hall?", None), ("Ask sleep scientists for a quote on the hall", None), ("Any news on neuro topics in the hall?", None)])
+@pytest.mark.parametrize("says", [None, steps_json()])                              # the confirm call cannot take it away
+def test_a_buddy_that_is_called_by_its_name_is_asked(message, chosen, says):
+    decision, _, _, _ = go(message, router=FakeRouter({ROLE_ROUTE_CONFIRM: says}) if says else None)
+    assert decision.chosen == chosen
+
+
+def test_the_rest_of_a_message_that_calls_a_buddy_goes_where_it_belongs():
+    decision, _, _, _ = go("Ask the Study Buddy about the trip, and when is the garage meeting?")
+    assert [(s.buddy, s.ask) for s in decision.steps] == [("study", "Ask the Study Buddy about the trip")] and "garage" in decision.rest
+
+
+def test_a_name_opens_no_buddy_that_the_user_may_not_use():
+    buddies = FakeBuddies([class_a("study", ("help me with my homework",), audiences=("admin",)), *offers()[:1]])
+    decision, _, _, _ = go("Ask the Study Buddy about the trip.", buddies=buddies)
+    assert decision.chosen is None and decision.suggestion is None and "study" not in [b for b, _ in decision.candidates]
+
+
 # --- the confirm call ----------------------------------------------------------------------------------
 
 def test_close_scores_make_exactly_one_confirm_call():
@@ -185,9 +213,19 @@ def test_the_confirm_answer_is_validated():
     assert decision.method == "composed"
 
 
+def test_the_confirm_call_may_also_pick_a_buddy_that_fits_a_part_as_well():
+    twin = service("pulse", ("how was my pulse this week",))
+    router = FakeRouter({ROLE_ROUTE_CONFIRM: steps_json(("neuro", "show my eeg report"), ("pulse", "how was my pulse this week"))})
+    decision, _, _, _ = go(TWO_PARTS, router=router, buddies=FakeBuddies([*offers(), twin]))
+    assert [s.buddy for s in decision.steps] == ["neuro", "pulse"]
+
+
 def test_steps_are_never_more_than_the_hops_left():
     decision, _, _, _ = go(FOUR_PARTS)
     assert decision.method == "composed" and len(decision.steps) == 3 and "steps_cut:1" in decision.note
+    left = {"neuro", "biomed", "study", "sleep"} - {s.buddy for s in decision.steps}
+    assert set(decision.not_asked) == left and decision.rest                        # named, and its part is not lost
+    assert go(TWO_PARTS)[0].not_asked == ()
     too_many = steps_json(*[(b, FOUR_PARTS) for b in ("neuro", "biomed", "study", "sleep")])
     decision, _, _, _ = go(FOUR_PARTS, st=state(used=1), router=FakeRouter({ROLE_ROUTE_CONFIRM: too_many}))
     assert len(decision.steps) == 2
@@ -229,6 +267,26 @@ def test_empty_huge_and_wrong_input_stay_safe():
     assert decision.chosen == "study" and list(offered) == ["study"]
 
 
+BLANK = {"intents": None, "tools": None, "requires": None, "audiences": None, "roles": None, "memory_read": None, "summary": None, "system_prompt": None}
+
+
+@pytest.mark.parametrize("broken", [
+    replace(offers()[2], manifest=replace(offers()[2].manifest, **{field: value})) for field, value in BLANK.items()] + [
+    replace(offers()[2], manifest=replace(offers()[2].manifest, intents=("a text", Intent("x", None), Intent("y", (None, 7))))),
+    replace(offers()[2], ceiling="D3"), replace(offers()[2], granted_spaces=("work", "attic", 4)), replace(offers()[2], user_roles=None)])
+def test_a_manifest_with_empty_or_broken_lines_costs_nobody_else(broken):
+    buddies = FakeBuddies([broken, offers()[0]])
+    decision, offered, _, _ = go(EEG, buddies=buddies, sess=session(model=ModelInfo("m", 8000)))
+    assert decision.chosen == "neuro" and set(offered) == {"neuro", "study"}
+    scope = buddy_scope(session(), offered["study"])                                 # what cannot be read opens nothing
+    assert scope.ceiling in (0, 1) and scope.spaces in (None, ("work",)) and not scope.memory_on
+
+
+def test_a_row_that_is_no_offer_is_counted_in_the_log():
+    decision, _, _, _ = go(EEG, buddies=FakeBuddies(["junk", *offers()]))
+    assert decision.chosen == "neuro" and "offers_unread:1" in decision.note
+
+
 def test_no_time_left_makes_no_call_and_general_chat_takes_it():
     clock = FakeClock()
     router, embedder = FakeRouter({ROLE_ROUTE_CONFIRM: steps_json(("sleep", CLOSE))}), FakeEmbedder()
@@ -258,6 +316,16 @@ def test_the_route_event_holds_no_message_text_and_a_failing_listener_changes_no
     emit(async_listener, "route", {})                   # closed quietly: no warning, no error
 
 
+def test_the_log_of_the_registry_gets_no_word_of_a_message():
+    buddies, memory = FakeBuddies(offers()), FakeMemory([
+        Turn("m1", 1, "user", "show my eeg report of zebra-quartz A-17", 0), Turn("m2", 2, "assistant", "Fine.", 0, buddies=("neuro",))])
+    for message in ("and for A-09?", f"{TWO_PARTS}, and when is the quartz fair?"):
+        decision, _, _, _ = go(message, sess=session(chat=ChatRef("brain", "c", turn_count=2)), buddies=buddies, memory=memory)
+        assert decision.follows or decision.rest
+        run(correct(decision, "sleep", buddies=buddies))
+    assert len(buddies.routes) == 4 and "quartz" not in repr(buddies.routes) and "A-17" not in repr(buddies.routes)
+
+
 def test_correct_updates_the_row():
     buddies = FakeBuddies(offers())
     decision, _, _, _ = go(EEG, buddies=buddies)
@@ -265,7 +333,7 @@ def test_correct_updates_the_row():
     assert isinstance(fixed, RouteDecision) and fixed is not decision
     assert (fixed.request_id, fixed.chosen, fixed.method, fixed.corrected) == (decision.request_id, "biomed",
                                                                               "corrected", True)
-    assert buddies.routes[-1] is fixed and decision.chosen == "neuro"
+    assert buddies.routes[-1] == fixed and decision.chosen == "neuro"
     assert run(correct(decision, None, buddies=buddies)).chosen is None
     buddies.fail_record = True
     assert run(correct(decision, "sleep", buddies=buddies)).chosen == "sleep"

@@ -8,8 +8,8 @@ another (fail small, 25.1).
 
 `compose_answer` then writes one answer. When no part or only one part worked, no model is called.
 With several, the model words the parts it may see; a part above the model path never goes into
-the prompt and is added as it is. The written answer is checked (figures.py): a number that is in no
-part and not in the message means the answer is dropped and the parts are shown as they are, under
+the prompt and is added as it is. The written answer is checked (figures.py): a figure that the parts do
+not hold, or not with that unit, means the answer is dropped and the parts are shown as they are, under
 the buddies' names.
 
 Only ids and summaries cross between buddies (24.3): `handoff_summary` is that crossing.
@@ -26,7 +26,7 @@ from ..contracts import (
     Session, keep_local, parse_data_class,
 )
 from ..memory.budget import answer_tokens, window_of
-from ..pool import estimate_tokens, trim_to_tokens
+from ..tokens import estimate_tokens, trim_to_tokens
 from ..settings import DEFAULTS, Settings
 from .figures import made_up
 from .routing import OnEvent, ask_model, emit, time_cut
@@ -109,7 +109,7 @@ async def prepare_steps(steps: Sequence[ComposeStep], offers: Mapping[str, Buddy
     ready = [p for p in planned if p.result is None]
     lookups = Window.open(state, settings.superagent, settings.superagent.answer_reserve_s)
     found = await asyncio.gather(*(resolve_needs(p.offer, session, buddies=buddies, router=router,
-                                                 cfg=settings.superagent, window=lookups) for p in ready))
+                                                 cfg=settings.superagent, window=lookups, offers=offers) for p in ready))
     for plan, needs in zip(ready, found):
         plan.needs = needs
         reserve_needs(needs, state)
@@ -126,7 +126,7 @@ async def run_step(ready: Step, session: Session, state: RequestState, *, buddie
     return await run_reserved(
         ready.offer, ready.step.ask, session, state, hop=ready.hop, needs=ready.needs,
         window=Window.open(state, cfg, cfg.answer_reserve_s), buddies=buddies, router=router, memory=memory,
-        settings=settings, mode=mode, on_event=on_event, context_builder=context_builder, ask_class=ready.step.ask_class)
+        settings=settings, mode=mode, on_event=on_event, context_builder=context_builder, follows=ready.step.follows)
 
 
 def _reserve(step: Any, offers: Mapping[str, BuddyOffer], session: Session, state: RequestState) -> Step:
@@ -230,17 +230,18 @@ async def _write(message: str, parts: Sequence[BuddyResult], gaps: Sequence[str]
     cfg, retrieval = settings.superagent, settings.retrieval
     gaps = [gap for gap in dict.fromkeys(gaps) if gap]
     room = answer_tokens(session.model, retrieval, cfg.answer_max_tokens)
-    frame = sum(estimate_tokens(m["content"]) for m in prompts.compose_messages(message, [(_label(r), "") for r in parts], gaps))
+    today = session.today
+    frame = sum(estimate_tokens(m["content"]) for m in prompts.compose_messages(message, [(_label(r), "") for r in parts], gaps, today))
     share = min(cfg.compose_part_tokens, (window_of(session.model, retrieval) - room - frame) // len(parts))
     if share < min(cfg.handoff_tokens, max(estimate_tokens(r.text) for r in parts)):       # too little to write from
         return None, None
     named = [(_label(r), trim_to_tokens(r.text.strip(), share)) for r in parts]
     call, code = await ask_model(
-        keep_local(router, session.model), prompts.compose_messages(message, named, gaps), mode=mode,
+        keep_local(router, session.model), prompts.compose_messages(message, named, gaps, today), mode=mode,
         task_type=None, difficulty=None, max_tokens=room,
         timeout_s=time_cut(state, cfg.model_call_timeout_s))
     if code is not None or call.finish_reason == "length":
         return None, call
-    given = [message, *gaps, *(_label(r) for r in parts), *(r.text for r in parts)]
+    given = [*gaps, *(text for part in named for text in part)]        # what the model was shown, and no more
     written = call.text.strip()
-    return (None if made_up(written, given, cfg.units) else written), call
+    return (None if made_up(written, given, cfg.units, (*retrieval.stopwords, *cfg.after_numbers), message) else written), call

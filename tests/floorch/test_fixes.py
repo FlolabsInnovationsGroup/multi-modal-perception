@@ -109,12 +109,14 @@ def test_failing_code_is_repaired_once_and_rechecked():
     pool.add_result("code", fence(BAD))
     pool.add_result("tests", fence(TESTS))
     records = {sid: _done(sid) for sid in ("code", "tests")}
-    router = ScriptedRouter([answer(fence(GOOD))])
+    router = ScriptedRouter([answer(fence(GOOD) + "\nFACT: add returns the sum")])
     checks = asyncio.run(verify_and_repair(plan, records, pool, router, mode="normal", max_tokens=4000,
-                                           context_budget_tokens=8000))
+                                           context_budget_tokens=8000, today="Sunday, 27 December 2026"))
     assert [c.passed for c in checks] == [False, True] and checks[1].round == 1
     assert len(router.calls) == 1, "only the code agent is asked to repair"
     assert "failed" in router.calls[0]["messages"][-1]["content"]
+    assert "Today is Sunday" in router.calls[0]["messages"][0]["content"]
+    assert pool.result("code") == fence(GOOD) and pool.facts() == ["add returns the sum"], "kept like any other answer"
     assert records["code"].cost_usd > 0 and records["code"].attempts[-1].cause == "repair"
     assert "passed after 1 repair round" in describe(checks)
 

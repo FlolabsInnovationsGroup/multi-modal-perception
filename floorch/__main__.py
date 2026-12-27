@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from datetime import datetime
 
 from .client import DEFAULT_URL, FloRouterClient
+from .contracts import Session
 from .orchestrator import orchestrate
 
 
@@ -41,7 +43,7 @@ async def _main(args) -> int:
         result = await orchestrate(
             args.task, client, mode=args.mode, max_subtasks=args.max_subtasks, budget_usd=args.budget_usd,
             max_parallel=args.max_parallel, max_tokens=args.max_tokens, on_event=_on_event,
-            verify=not args.no_verify,
+            verify=not args.no_verify, today=Session(None, now=datetime.now()).today,
         )
     finally:
         await client.close()

@@ -47,6 +47,16 @@ def clean_summaries(rows: Any) -> list[Summary]:
             and isinstance(s.last_seq, int) and isinstance(s.text, str)]
 
 
+def before_message(turns: list[Turn], message: str) -> tuple[list[Turn], Optional[str]]:
+    """The turns that came before the message being answered, and the id of that message when the store has it
+    already. A server may store a message before it asks for the answer or after: a last turn by the user that
+    says the same is the message itself."""
+    newest = max(turns, key=lambda t: t.seq, default=None)
+    if newest is None or newest.role == "assistant" or not message or newest.text.split() != message.split():
+        return turns, None
+    return [t for t in turns if t is not newest], newest.id
+
+
 def _rows(rows: Any) -> list[Any]:
     if not isinstance(rows, (list, tuple)):
         raise TypeError("the port did not return a list")

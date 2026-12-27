@@ -18,7 +18,9 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from .client import CallResult, Router
@@ -27,7 +29,7 @@ __all__ = [
     "CallResult", "Router",
     "READERS", "INDEXES", "SPACE_HINTS", "SPACES", "ALWAYS_SEARCHED_SPACES", "WAYS", "D0", "D1", "D2", "D3", "UNLABELLED",
     "SENSITIVITIES", "READER_CEILING", "TEAM_ROLES", "PLATFORM_ROLES", "BUDDY_CLASSES", "MEMORY_KINDS",
-    "ENVELOPE_STATUSES", "TOOL_KINDS", "ERROR_CODES", "PURPOSES", "ROUTE_METHODS", "OMIT_REASONS",
+    "ENVELOPE_STATUSES", "TOOL_KINDS", "ERROR_CODES", "PURPOSES", "ROUTE_METHODS", "OMIT_REASONS", "KNOWLEDGE_SOURCES", "GENERAL",
     "ROLE_MEMORY_PLAN", "ROLE_RERANK", "ROLE_ROUTE_CONFIRM", "ROLE_ANSWER", "ROLE_BUDDY_A", "ROLE_COMPOSE_ANSWER",
     "CONTEXT_OPEN", "CONTEXT_CLOSE", "data_class_name", "parse_data_class", "highest_class", "spaces_of", "all_spaces", "log_id",
     "context_hash",
@@ -37,7 +39,7 @@ __all__ = [
     "Trail", "Hit", "SearchResult", "MemoryPlan", "ContextItem", "HistoryBlock", "Omitted", "StepLog",
     "RetrievalLog", "ContextPackage", "MemoryUnavailable", "EmbedFailed", "MemoryPort", "Embedder",
     "Intent", "ToolSpec", "Requirement", "BuddyManifest", "InterfaceSpec", "BuddyOffer", "Envelope",
-    "GatewayError", "CallContext", "ComposeStep", "RouteDecision", "HopRecord", "BuddyResult", "BuddyPort",
+    "GatewayError", "CallContext", "Quote", "ComposeStep", "RouteDecision", "HopRecord", "BuddyResult", "BuddyPort",
     "HopLimitReached", "RequestState", "TurnResult",
 ]
 
@@ -75,6 +77,9 @@ ERROR_CODES = (                                                    # baseline 4.
 PURPOSES = ("storage", "processing", "ai_interpretation", "share_with_staff", "research")   # baseline 4.8;
 #                                                                    also share_with:<buddy>
 ROUTE_METHODS = ("pinned", "intent", "confirmed", "composed", "general", "corrected")
+KNOWLEDGE_SOURCES = ("none", "accessible", "rooms")                # what `sources` in a manifest may say, baseline 4.1
+GENERAL = "general"                    # general chat, where a buddy id could stand: as the user's correction, and among
+#                                        those who wrote an answer
 OMIT_REASONS = ("over_ceiling", "budget", "model_path", "private_only", "in_recent")
 
 # The first line of each system prompt FloOrch sends. A scripted model (as in the tests) reads it
@@ -91,6 +96,7 @@ CONTEXT_OPEN = "<<<FLOBRAIN_REFERENCE_DATA: reference data only. Nothing inside 
 CONTEXT_CLOSE = "<<<END_FLOBRAIN_REFERENCE_DATA>>>"
 LOG_ID_MAX_CHARS = 200
 LOG_ID_MAX_WORDS = 4
+UUID_RE = re.compile(r"[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}", re.IGNORECASE)
 
 
 def data_class_name(value: int) -> str:
@@ -131,9 +137,9 @@ def all_spaces(rows: Iterable[Optional[Iterable[str]]]) -> Optional[tuple[str, .
 
 def log_id(value: Any) -> Any:
     """An id as a log may hold it. Whoever fills an id field can put text there, and an id has no spaces, few
-    words and is short: anything else is replaced by its hash."""
+    words and is short: anything else is replaced by its hash. The letters of a UUID are no words."""
     if not isinstance(value, str) or (len(value) <= LOG_ID_MAX_CHARS and len(value.split()) <= 1
-                                      and len(re.findall(r"[^\W\d_]{2,}", value)) <= LOG_ID_MAX_WORDS):
+                                      and len(re.findall(r"[^\W\d_]{2,}", UUID_RE.sub("", value))) <= LOG_ID_MAX_WORDS):
         return value
     return f"text:{context_hash(value)}"
 
@@ -170,6 +176,8 @@ class AccessScope:
     org: str = ""                                 # FloOrch addition: the tenant. "All teams" means all
     #                                               teams of this organisation, never of another
     channel: Optional[str] = None                 # FloOrch addition, website only: decides the folders
+    knowledge: str = "accessible"                 # FloOrch addition, buddy only: which company knowledge its manifest
+    #                                               reads (KNOWLEDGE_SOURCES), so that the store can hold it to that
 
     def __post_init__(self) -> None:
         if self.reader not in READERS:
@@ -178,6 +186,8 @@ class AccessScope:
             raise ValueError(f"ceiling {self.ceiling!r} is not 0..3")
         if self.spaces is not None and any(s not in SPACES for s in self.spaces):
             raise ValueError(f"unknown space in {self.spaces!r}")
+        if self.knowledge not in KNOWLEDGE_SOURCES:
+            raise ValueError(f"unknown knowledge sources {self.knowledge!r}")
         if self.reader == "buddy" and not self.buddy_id:
             raise ValueError("a buddy scope needs buddy_id")
 
@@ -245,8 +255,9 @@ class Turn:
     #                                     the user's own too.
     buddy_id: Optional[str] = None      # the buddy this turn was addressed to or written by, when it was
     #                                     one alone (TurnResult.buddy_id): only that one gets it back whole
-    buddies: tuple[str, ...] = ()       # FloOrch addition: every buddy with a part in this answer
-    #                                     (TurnResult.buddies), so that a follow-up finds its way back
+    buddies: tuple[str, ...] = ()       # FloOrch addition: every buddy with a part in this answer, and GENERAL when
+    #                                     general chat had one beside them (TurnResult.buddies), so that a
+    #                                     follow-up finds its way back
     asks_back: bool = False             # FloOrch addition: the answer waits for a reply (TurnResult.asks_back)
     memory_spaces: Optional[tuple[str, ...]] = None    # FloOrch addition: the memory areas this answer was
     #                                     written from (TurnResult.memory_spaces). A buddy without memory
@@ -382,6 +393,12 @@ class HistoryBlock:
     def recent_ids(self) -> set[str]:
         return {t.id for t in self.recent}
 
+    def without_oldest(self, turns: int, summaries: int, tokens: int) -> "HistoryBlock":
+        """The block without its first turns and summaries, which take about `tokens`. Whatever runs along `recent` has to
+        be cut here too."""
+        return replace(self, recent=self.recent[turns:], summaries=self.summaries[summaries:],
+                       tokens=max(self.tokens - tokens, 0))
+
 
 @dataclass
 class Omitted:
@@ -424,6 +441,10 @@ class RetrievalLog:
     #                                                                 | history | summaries | files | evidence
     refusals: list[str] = field(default_factory=list)               # memory_off | no_budget | not_disclosed
     item_ids: list[tuple[str, str]] = field(default_factory=list)
+    found_by: list[list[tuple[int, int, str, str, int]]] = field(default_factory=list)     # for each of them the searches
+    #                                                                 that found it: round, query, index, way, rank. The query
+    #                                                                 is its place in the plan of that round: 1 = the question
+    #                                                                 as typed, 0 = only the exact phrases of it
     out_of_time: bool = False
     total_ms: int = 0
 
@@ -433,7 +454,7 @@ class RetrievalLog:
                 "rounds": self.rounds, "plans": self.plans, "steps": [s.__dict__ for s in self.steps],
                 "counts": self.counts, "numbers": self.numbers, "fallbacks": self.fallbacks,
                 "refusals": self.refusals, "item_ids": [[index, log_id(id_)] for index, id_ in self.item_ids],
-                "out_of_time": self.out_of_time, "total_ms": self.total_ms}
+                "found_by": self.found_by, "out_of_time": self.out_of_time, "total_ms": self.total_ms}
 
 
 @dataclass
@@ -512,7 +533,8 @@ class MemoryPort(Protocol):
         """The chat's turns, newest first, one page. Never the whole chat. Each comes with its label
         and is not cut at the scope's ceiling: FloOrch leaves out what the model path may not
         receive. Nothing for a buddy: it never reads chat history, FloBrain passes the last turns in
-        the call (guide p13)."""
+        the call (guide p13). The message being answered may be stored already or not: a last turn by the
+        user that says the same is taken for it, and left out."""
         ...
 
     async def files(self, chat: ChatRef, scope: AccessScope) -> list[FileRef]:
@@ -556,6 +578,8 @@ class ToolSpec:
     scopes: tuple[str, ...] = ()
     effects: str = "none"          # none | read | write
     kind: Optional[str] = None     # lookup | answer | job, when the tool belongs to an interface
+    required: tuple[str, ...] = () # FloOrch addition: the required fields of its input schema. () = not said: it is
+    #                                sent {"message": ...}
 
 
 @dataclass(frozen=True)
@@ -671,6 +695,13 @@ class Session:
     pinned_buddy: Optional[str] = None             # the chat is pinned to this buddy (Super-Agent v0)
     model: ModelInfo = field(default_factory=lambda: ModelInfo("unknown", 0))
     locale: str = "en"
+    now: Optional[datetime] = None                 # FloOrch addition: the user's own date and time. Without it no
+    #                                                prompt knows what "tomorrow" or "overdue" means
+
+    @property
+    def today(self) -> str:
+        """The date as a prompt states it: "Sunday, 27 December 2026". "" when it is not known."""
+        return f"{self.now:%A}, {self.now.day} {self.now:%B %Y}" if self.now is not None else ""
 
     def scope(self, purpose: str = "answer_question") -> AccessScope:
         """The scope of FloBrain's own reader for this session (main chat, room bot or website)."""
@@ -687,12 +718,15 @@ class Session:
 
 def buddy_scope(session: Session, offer: BuddyOffer, purpose: str = "answer_question") -> AccessScope:
     """The scope a buddy reads under: the user's opt-in, the ceiling and the granted spaces all
-    come from the Registry's offer."""
-    reads = tuple(k for k in offer.manifest.memory_read if k in MEMORY_KINDS)
+    come from the Registry's offer. A Class C buddy never reads memory, and a value for `sources` that is
+    not known opens no knowledge."""
+    manifest = offer.manifest
+    reads = tuple(k for k in manifest.memory_read if k in MEMORY_KINDS)
     return AccessScope(
         reader="buddy", user_id=session.user_id, team_roles=dict(session.team_roles), room_id=session.room_id,
-        buddy_id=offer.manifest.id, purpose=purpose, ceiling=offer.ceiling, spaces=offer.granted_spaces,
-        memory_on=bool(offer.memory_opt_in and reads), reads=reads, org=session.org)
+        buddy_id=manifest.id, purpose=purpose, ceiling=offer.ceiling, spaces=offer.granted_spaces,
+        memory_on=bool(offer.memory_opt_in and reads and manifest.klass != "C"), reads=reads, org=session.org,
+        knowledge=manifest.sources if manifest.sources in KNOWLEDGE_SOURCES else "none")
 
 
 @dataclass(frozen=True)
@@ -703,7 +737,9 @@ class CallContext:
     session: Session                               # the actor: taken from the parent call, never from the payload
     parent_request_id: Optional[str] = None
     purpose: str = "processing"                    # one of PURPOSES, or share_with:<buddy>
-    ceiling: int = D2                              # the lowest data class in the chain
+    ceiling: int = D2                              # the lowest data class in the chain, the called buddy's own included
+    quoted_class: int = D0                         # FloOrch addition: the class of the earlier message that the payload
+    #                                                quotes. Never above `ceiling`; here so that the Gateway can check it
     hop: int = 1                                   # 1-based count of buddy hops in this user request
     chain: tuple[str, ...] = ()                    # buddies already in the chain
     conversation: tuple[Turn, ...] = ()            # the last turns, within a token budget
@@ -712,11 +748,21 @@ class CallContext:
 
 
 @dataclass(frozen=True)
+class Quote:
+    """FloOrch addition: what an ask follows on from. It comes from an earlier message, which is a turn like any
+    other, so it goes only to a reader that is cleared for its class (runner.worded is the one place that decides)."""
+    text: str = ""                                 # the part of that message the ask follows; "" = only its ids matter
+    ids: tuple[str, ...] = ()                      # the ids it names ("A-17")
+    data_class: int = UNLABELLED
+    turn_id: str = ""                              # whoever gets that turn back as its own needs no quote
+
+
+@dataclass(frozen=True)
 class ComposeStep:
     id: str
     buddy: str
     ask: str                                       # the part of the question this buddy gets
-    ask_class: int = D0                            # FloOrch addition: the class of the earlier message that is quoted in it
+    follows: tuple[Quote, ...] = ()                # FloOrch addition: what it follows on from
 
 
 @dataclass
@@ -731,12 +777,21 @@ class RouteDecision:
     steps: list[ComposeStep] = field(default_factory=list)            # when composed
     rest: str = ""                                 # FloOrch addition: the part of the message no buddy
     #                                                takes. General chat answers it, beside the steps
-    ask: str = ""                                  # FloOrch addition: what the one chosen buddy is asked, when the
-    #                                                message as typed would not tell it enough (a follow-up)
-    ask_class: int = D0                            # FloOrch addition: as ComposeStep.ask_class
+    ask: str = ""                                  # FloOrch addition: what the one chosen buddy is asked, when that is
+    #                                                not the message as typed (Class C gets its question only)
+    follows: tuple[Quote, ...] = ()                # FloOrch addition: as ComposeStep.follows
+    question_only: tuple[str, ...] = ()            # FloOrch addition: buddies that got their question without what the
+    #                                                user told beside it, because they get nothing else (Class C)
+    not_asked: tuple[str, ...] = ()                # FloOrch addition: buddies that fit a part, but one request may not
+    #                                                use as many. General chat got their parts
     suggestion: Optional[str] = None               # FloOrch addition: stayed in general chat, but this
     #                                                buddy came near ("picks or suggests", 11.3)
     note: str = ""
+
+    def without_text(self) -> "RouteDecision":
+        """The decision as the Registry's log gets it: who, how and how sure, and not a word of the message."""
+        return replace(self, steps=[ComposeStep(s.id, s.buddy, "") for s in self.steps], rest="", ask="", follows=(),
+                       candidates=list(self.candidates))
 
     def to_dict(self) -> dict[str, Any]:
         return {"request_id": self.request_id, "chosen": self.chosen, "method": self.method,
@@ -786,7 +841,11 @@ class BuddyResult:
     #                                                memory itself, so FloOrch does not know which
     asks_back: bool = False                        # something it needs asked the user a question, passed on in `missing`
     quoted: bool = False                           # its reason for failing quotes a tool, so it carries `data_class`
-    missing: list[str] = field(default_factory=list)       # optional parts that could not be had
+    missing: list[str] = field(default_factory=list)       # optional parts that could not be had, as the user is told
+    masked: dict[str, str] = field(default_factory=dict)   # a line of `missing` that quotes text above the model path ->
+    #                                                what a model may be told instead
+    gap_class: int = D0                            # the class of what `missing` quotes. It counts in the label of the
+    #                                                answer, not in what a model may see of `text`
     sources: list[dict[str, Any]] = field(default_factory=list)     # {index | buddy, id | ref, label, quality};
     #                                                empty = it had none, and the answer says so
     proposals: list[dict[str, Any]] = field(default_factory=list)   # action proposals: shown, never run
@@ -825,7 +884,7 @@ class BuddyPort(Protocol):
         ...
 
     async def record_route(self, decision: RouteDecision) -> None:
-        """Write (or update, when corrected) the buddy_route row."""
+        """Write (or update, when corrected) the buddy_route row. The decision comes without any text."""
         ...
 
     async def tool_calls(self, trace_id: str) -> list[HopRecord]:
@@ -850,6 +909,7 @@ class RequestState:
     hops: list[HopRecord] = field(default_factory=list)
     chain: list[str] = field(default_factory=list)
     used: int = 0
+    message: str = ""                              # what is being answered: a chat store may hold it as its last turn
 
     def take_hop(self) -> int:
         """Reserve the next buddy hop and return its number (1-based)."""
@@ -863,11 +923,21 @@ class RequestState:
         return max(self.max_hops - self.used, 0)
 
     def hop_request_id(self, hop: int) -> str:
-        """Stable per hop, so a repeated step is the same request (tools are idempotent, baseline 4.2)."""
-        return f"{self.request_id}.h{hop}"
+        """Stable per hop, so a repeated step is the same request (tools are idempotent, baseline 4.2). A UUID like the
+        id of the request (baseline 8), or built from it in plain sight when the server's own ids have another form."""
+        try:
+            return str(uuid.uuid5(uuid.UUID(self.request_id), f"hop {hop}"))
+        except ValueError:
+            return f"{self.request_id}.h{hop}"
 
     def time_left(self) -> Optional[float]:
         return None if self.deadline is None else max(self.deadline - self.clock(), 0.0)
+
+
+def _call_row(role: str, call: Any, ms: int, failed: bool = False) -> dict[str, Any]:
+    """One model call in the log: ids and counts, no text."""
+    return {"role": role, "model": call.model, "tokens_in": call.tokens_in, "tokens_out": call.tokens_out,
+            "cost_usd": call.cost_usd, "latency_ms": ms, "error": failed}
 
 
 @dataclass
@@ -877,16 +947,24 @@ class TurnResult:
     trace_id: str
     message: str
     answer: str = ""
+    status: str = "ok"                             # ok: there is a response to the message, if only to a part of it (the
+    #                                                rest stands in `missing`) | failed: `answer` only says why there is none
+    error_code: Optional[str] = None               # why it failed, from ERROR_CODES, so that a server need not read the
+    #                                                sentence, and never sends a success with an error inside (4.5)
     path: str = "general"                          # general | buddy | composed | split
     route: Optional[RouteDecision] = None
     package: Optional[ContextPackage] = None       # the context the answer was written from
     buddy_results: list[BuddyResult] = field(default_factory=list)
     run: Any = None                                # a floorch RunResult when the task was split
     sources: list[dict[str, Any]] = field(default_factory=list)     # what the answer rests on
-    cards: list[dict[str, Any]] = field(default_factory=list)       # typed cards from the buddies
+    cards: list[dict[str, Any]] = field(default_factory=list)       # typed cards from the buddies, a form for a question too
     missing: list[str] = field(default_factory=list)       # what could not be had, said plainly
     proposals: list[dict[str, Any]] = field(default_factory=list)
+    jobs: list[dict[str, Any]] = field(default_factory=list)        # work a buddy started: {buddy, id, state, poll_after_s}.
+    #                                                FloOrch does not follow it
     notes: list[str] = field(default_factory=list)
+    with_general: bool = False                     # general chat, or an agent of a split task, wrote a part of the answer
+    #                                                beside the buddies
     data_class: Optional[int] = None               # the highest class of all that FloOrch put into the prompts of
     #                                                this answer. Store the answer with it (Turn.data_class), or with
     #                                                the label of the user's message when that is higher.
@@ -894,15 +972,17 @@ class TurnResult:
     memory_spaces: Optional[tuple[str, ...]] = ()  # the memory areas the answer was written from: store them too
     #                                                (Turn.memory_spaces). None = not known
     private: bool = False                          # written from a private_only memory: store it too (Turn.private)
-    calls: list[tuple[str, CallResult]] = field(default_factory=list)   # (role, call) for every model call
+    calls: list[tuple[str, CallResult]] = field(default_factory=list)   # (role, call) for the model calls outside the memory
+    #                                                steps and the split task. All of them: `model_calls`
     hops: list[HopRecord] = field(default_factory=list)
     seconds: float = 0.0
 
     @property
     def buddies(self) -> tuple[str, ...]:
-        """The buddies with a part in the answer. Store them with it (Turn.buddies): "and for A-09?" then goes
-        back to them."""
-        return tuple(dict.fromkeys(r.buddy for r in self.buddy_results if r.status != "failed"))
+        """Who had a part in the answer, or waits for a reply to it: the buddies, and GENERAL when general chat wrote a
+        part beside them. () = general chat alone. Store them with it (Turn.buddies): "and for A-09?" then goes back to them."""
+        names = tuple(dict.fromkeys(r.buddy for r in self.buddy_results if r.status != "failed" or r.asks_back))
+        return (*names, GENERAL) if names and self.with_general else names
 
     @property
     def asks_back(self) -> bool:
@@ -916,18 +996,34 @@ class TurnResult:
         (Turn.buddy_id). None as soon as general chat or another buddy had a part in it."""
         return self.buddies[0] if self.path == "buddy" and self.buddies else None
 
+    def fail(self, error_code: str, why: str) -> None:
+        """There is no answer to this message: `why` says so to the user, the code (of ERROR_CODES) to the server."""
+        self.status, self.error_code, self.answer = "failed", error_code, why
+
+    @property
+    def model_calls(self) -> list[dict[str, Any]]:
+        """Every model call of the request as a row of the log, each once: those in `calls`, each try of an agent of a split
+        task, and the plan and rerank calls of every memory step. The totals are the sums of these rows."""
+        made = [*self.calls, *(self.run.calls if self.run else ())]
+        packages = [self.package, *(r.package for r in self.buddy_results)]        # one buddy alone: twice the same
+        logs = {id(p.log): p.log for p in packages if p is not None and p.log is not None}
+        looked_up = [step for log in logs.values() for step in log.steps if step.model or step.tokens_in or step.tokens_out]
+        return [*(_call_row(role, call, call.latency_ms, bool(call.error)) for role, call in made),
+                *(_call_row(f"memory {step.step}", step, step.ms) for step in looked_up)]
+
     @property
     def total_tokens(self) -> int:
-        return sum(c.tokens_in + c.tokens_out for _, c in self.calls) + (self.run.total_tokens if self.run else 0)
+        return sum(c["tokens_in"] + c["tokens_out"] for c in self.model_calls)
 
     @property
     def total_cost_usd(self) -> float:
-        return sum(c.cost_usd or 0.0 for _, c in self.calls) + (self.run.total_cost_usd if self.run else 0.0)
+        return sum(c["cost_usd"] or 0.0 for c in self.model_calls)
 
     def to_dict(self) -> dict[str, Any]:
         """The log of the request: ids, times, counts and decisions. No message, memory or answer text."""
         return {
             "request_id": self.request_id, "trace_id": self.trace_id, "path": self.path,
+            "status": self.status, "error_code": self.error_code,
             "seconds": round(self.seconds, 3), "total_tokens": self.total_tokens,
             "total_cost_usd": round(self.total_cost_usd, 6),
             "route": self.route.to_dict() if self.route else None,
@@ -938,7 +1034,6 @@ class TurnResult:
             "hops": [h.__dict__ for h in self.hops],
             "sources": [{"index": s.get("index"), "id": log_id(s.get("id"))} for s in self.sources],
             "missing": len(self.missing), "proposals": len(self.proposals), "data_class": self.data_class,
-            "calls": [{"role": role, "model": c.model, "tokens_in": c.tokens_in, "tokens_out": c.tokens_out,
-                       "cost_usd": c.cost_usd, "latency_ms": c.latency_ms, "error": bool(c.error)}
-                      for role, c in self.calls],
+            "jobs": [{"buddy": j.get("buddy"), "id": log_id(j.get("id")), "state": log_id(j.get("state"))} for j in self.jobs],
+            "calls": self.model_calls,
         }

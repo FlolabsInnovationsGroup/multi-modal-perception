@@ -45,14 +45,17 @@ message + session
 A message can need both halves: "Has A-17 recovered, and what does our recovery guide say about rest days?"
 goes to a buddy for the first part and to general chat, with memory, for the second. One answer comes back.
 
-**No part of a message is dropped.** A message is cut into its questions by rule: at sentences, and wherever one
-request ends and the next begins. A question that cannot stand alone stays with the one before it. Whatever no buddy
-takes goes to general chat. So does a sentence beside it that asks without looking like a question ("btw when is the
-camp", "And the leave policy."). Only what looks like plain background ("He slept badly.") can be left out, and only
-when the confirm call below says so. A buddy gets that background with its question, unless it is of Class C.
+**No part of a message is dropped.** A message is cut into its questions by rule: at sentences, also when they are
+typed without capitals or end in an id, at the items of a numbered list, and wherever one request ends and the next
+begins. A question that cannot stand alone stays with the one before it. Whatever no buddy takes goes to general chat.
+So does a sentence beside it that asks without looking like a question ("btw when is the camp", "And the leave
+policy."). Only what looks like plain background ("He slept badly.") or says nothing new ("Nice work.") can be left
+out, and only when the confirm call below says so. A buddy gets that background with its question, unless it is of
+Class C.
 
 **Every wait ends.** A request has 60 seconds. Each step gets what is left minus what the steps after it need, so
-a slow store or buddy costs its own part and not the answer. A split task is a job and has its own limit.
+a slow store or buddy costs its own part and not the answer. A split task is a job and has its own limit. The rules
+that read a message take time in proportion to its length, whatever is pasted into it.
 
 **What is missing is said.** `TurnResult.missing` names every part that could not be had: a store that is down, a
 buddy that failed, a search that ran out of time, and rows that fit the question but may not go to this model or
@@ -87,29 +90,45 @@ missing from it.
 
 ## Super-Agent orchestration
 
-**Route.** The user's correction wins, then a pinned buddy. Otherwise the message and each of its parts are matched
-to the intent examples of the buddies this user may use. Below the threshold: general chat, with a suggestion when a
-buddy came close. When no buddy fits a part as a whole but one clause of it fits a buddy well, the part is cut
-there. Two close scores, parts for different buddies, or a part in doubt: one cheap confirm call. It says which
-candidate takes which part and what is left for general chat, and nothing else: its wording is used only when it
-holds every word of those parts and none that the user did not write. A part without an id gets the ids ("A-17") of
-the other buddies' parts, never one from the part that goes to general chat, and never an amount, a date or a phone
-number. The website and the room bot stay in general chat. Every decision is logged and can be corrected.
+**Route.** The user's correction wins, then a pinned buddy. A part that calls a buddy by its name ("Ask the Neuro
+Buddy about A-17") goes to that buddy. Otherwise the message and each of its parts are matched to the intent examples
+of the buddies this user may use. Below the threshold: general chat, with a suggestion when a buddy came close. When no
+buddy fits a part as a whole but one clause of it fits a buddy well, the part is cut there. Two close scores, parts for
+different buddies, or a part in doubt: one cheap confirm call. It says which candidate takes which part and what is
+left for general chat, and nothing else: its wording is used only when it holds every word of those parts and none that
+the user did not write, and it cannot take a sure follow-up or a named buddy away. A question about what was agreed or
+said ("how much budget did we approve?") is in doubt whatever its subject is, because the memory may know it and the
+buddy does not. A part without an id gets the ids ("A-17") of the other buddies' parts, never one from the part that
+goes to general chat, and never an amount, a date or a phone number. When a message fits more buddies than one request
+may use, the answer names the ones that were not asked. The website and the room bot stay in general chat. Every
+decision is logged and can be corrected. Each offer of the Registry is read by itself: a manifest with a broken line
+costs nobody else, and whatever cannot be read opens nothing.
 
 **Follow-ups.** "And for A-09?" says too little to be matched. It goes back to the buddies that wrote the last
-answer, also when a "thanks" came in between, or to the buddy of the part before it in the same message. After a
-buddy's question, whatever does not ask and fits nobody else is the reply. "And my rent?" could be a follow-up or a
-new question: then the confirm call decides, and without it both the buddy and general chat get it. A buddy that
-does not get the earlier turns back is asked together with the question it follows, but only if that message passes
-the same gate as any other turn: the buddy's ceiling, the model path, and nothing for Class C. This needs the last
-turn to be stored as described below.
+answer, also when it opens with "ok" or when a "thanks" came in between, or it stays with the part before it in the same
+message. After a buddy's question, whatever does not ask is the reply, and so is a wish that says hardly more than an id
+("show me A-17"); "forget it" and a new question are not, also in one message with the reply. "And my rent?" could be a
+follow-up or a new question, and so could "And where is it?" after an answer that a buddy and general chat wrote
+together: then the confirm call decides, and without it both get it.
+
+**One gate for earlier messages.** Routing only names what an ask follows on from: the part of the message before, and
+the ids the user named last. Whether that goes along is decided in one place, for each reader by itself (`worded` in
+`superagent/runner.py`): the buddy, and every buddy that is called for it. The earlier message is a turn like any other.
+It goes only to a reader whose ceiling is at or above its class, for a buddy whose prompt runs here also only within the
+model path, and never to a Class C buddy or to one whose ceiling is not known here. The Gateway is told the lowest ceiling
+in the chain and the class of what is quoted, so that it can check both.
 
 **Run.** A Class A buddy is its prompt, run here under its own rights: the user's opt-in, its ceiling and its
 granted spaces, all from the Registry. The interfaces it requires are called for it. A Class B buddy is its `chat`
 tool, called through the Gateway with the last turns and files it is cleared for; memory is never pushed to it, also
 not inside an earlier answer: a turn that was written from memory goes only to a buddy that may read that memory
-now, its own turns included. A Class C buddy gets the question and nothing else, whatever its manifest says. When a
-provider that a buddy needs asks something back, the user sees the question and the reply finds its way.
+now, its own turns included. When a provider that a buddy needs asks something back, the user sees the question and the
+reply finds its way.
+
+A Class C buddy gets the question and nothing else, whatever its manifest says: only the sentences that ask and are
+meant for it, in the user's own words, never what stands beside them, and the user is told so. That holds for every way
+to such a buddy, also after a correction and in a split task. Only in a chat that is pinned to it, where the user writes
+to that buddy, does it get the message as typed.
 
 **Compose.** At most three buddy hops in a request, given out in a fixed order before anything runs. Steps run
 side by side. One answer is written from the parts, and its figures are checked by rule: a number that is in none
@@ -149,10 +168,13 @@ so. Nothing falls back silently.
 | `memory_spaces` | `Turn.memory_spaces`, and into every summary that covers the turn | The memory areas the answer was written from. A buddy that may not read them does not get the turn. Not recorded counts as all of them; only a service still gets back what it wrote itself |
 | `private` | `Turn.private`, and into every summary that covers the turn; in the history index as `private_only` | The answer was written from a `private_only` memory. Never goes to an outside model or a buddy again. A server that cannot store it yet should store such an answer as D3 |
 | `buddy_id` | `Turn.buddy_id` of the message and the answer | The one buddy that had the whole message. It gets both turns back whatever their class |
-| `buddies` | `Turn.buddies` of the answer | Where a follow-up goes |
+| `buddies` | `Turn.buddies` of the answer | Where a follow-up goes. Holds `general` when general chat wrote a part beside the buddies |
 | `asks_back` | `Turn.asks_back` of the answer | A buddy asks the user something in it, so the reply goes to the buddies of the answer |
 
 A turn that is found again through the history index brings its memory areas with it, as `memory_spaces` in the hit.
+
+A server may store the user's message before it asks for the answer or after: a last turn that says the same as the
+message is taken for it and left out.
 
 The user's own messages need a label too. One without a label counts as D2, so a model path that is only cleared for
 D1 does not get it, and the user is told that earlier turns were held back. When the message has a higher label than
@@ -205,6 +227,20 @@ These need a decision or a measurement, not code:
 - The rules that read words (questions, follow-ups, small talk) are English. In other languages a message is taken
   as one part and matched by meaning.
 - Where the orchestrator finally runs: the documents place it in the FloBrain backend.
+
+## Known problems
+
+Found in a check and not fixed yet. None of them shows data to somebody who may not see it.
+
+- After a very long message, what was found may not fit beside the last turns. It is then dropped without a word.
+- One slow read before the search (the last turns, the list of files) can cost the whole search, and the answer then
+  names stores that were never asked.
+- When earlier turns are held back from a model or a buddy, the answer does not always say so.
+- A question in the middle of a message of more than 2,000 characters is not searched for. The answering model sees it.
+- In a long chat, some turns between the last summary and the recent turns can be missing without a word.
+- The original behind a short memory is opened only when that memory already scores high.
+- The question of a helper buddy without a data label is not shown to the user.
+- A Class A buddy without a source says so when it answers alone, but not in a combined answer.
 
 Not built: tool calling by the model, carrying out approved actions, following jobs, streaming, and re-planning after
 a failed part.
