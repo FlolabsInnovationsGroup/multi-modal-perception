@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+from memory.extraction import service
 from memory.extraction.quality import Label
 from memory.extraction.types import NormalizedMessage, NormalizedRecord
 
@@ -69,3 +70,12 @@ def load_golden():
             labels.append(Label(rec.record_id, rec.messages[index].message_id, start, start + len(quote), claim_type, space))
         loaded.append((rec, labels, row["expected"]))
     return loaded
+
+
+async def _no_pause(seconds):
+    PAUSES.append(seconds)
+
+
+# Tests do not wait between two tries; what would have been waited is kept here.
+PAUSES = []
+service.pause = _no_pause

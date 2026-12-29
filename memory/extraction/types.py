@@ -89,6 +89,7 @@ class ExtractionOutcome:
     rejected_candidates: int
     new_spaces: tuple[str, ...]
     diagnostics: tuple[str, ...]  # chunk ids and reason codes, never text
+    failed: dict[str, str]  # conversations that were not read completely, with the error
 
 
 class ExtractionError(Exception):

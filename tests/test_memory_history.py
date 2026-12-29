@@ -596,5 +596,52 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual((sent[1]["text"], summary.turn_ids), ("short answer", ("a", "b")))
 
 
+class ReviewFindingTests(unittest.TestCase):
+    def summary(self, chat_text, answer, **settings):
+        model = FakeModel(lambda user: {"summary": answer})
+        turns = [Turn("a", "user", chat_text)]
+        result = RUNNER.run(summarise_block(turns, model, may_leave=True, settings=MemorySettings(**settings)))
+        return result, model.calls[0]
+
+    def test_too_many_turns_are_refused_at_once(self):
+        start = time.monotonic()
+        with self.assertRaises(SummaryRejected):
+            RUNNER.run(summarise_block(chat(6000, 1), FakeModel(lambda user: {}), may_leave=True))
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_the_length_asked_for_fits_the_language(self):
+        for sentence in ("We meet on Monday to plan the trip. ", "\u041c\u044b \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043c\u0441\u044f \u0432 \u043f\u043e\u043d\u0435\u0434\u0435\u043b\u044c\u043d\u0438\u043a. ",
+                         "\u0939\u092e \u0938\u094b\u092e\u0935\u093e\u0930 \u0915\u094b \u092e\u093f\u0932\u0924\u0947 \u0939\u0948\u0902\u0964 ", "\u6211\u4eec\u661f\u671f\u4e00\u89c1\u9762\u8ba8\u8bba\u65c5\u884c\u3002"):
+            _, call = self.summary(sentence * 200, "ok")
+            number, unit = re.search(r"at most (\d+) (words|characters)", call["system"]).groups()
+            words = sentence.split() * 1000
+            longest = " ".join(words[: int(number)]) if unit == "words" else (sentence * 1000)[: int(number)]
+            self.assertLessEqual(count_tokens(longest), 400, sentence)
+            self.assertGreater(count_tokens(longest), 250, sentence)
+            self.assertEqual(self.summary(sentence * 200, longest)[0].text, longest.strip())
+
+    def test_numbers_that_are_the_same_or_only_count(self):
+        for said, summary in (("We need three servers", "3 servers"), ("It costs 1 500 euros", "It costs 1500 euros"), ("factor .5", "factor 0.5"),
+                              ("on 05.03.2026", "on 5.3.2026"), ("Python 3.12.10", "Python 3.12"), ("tea and milk", "1. tea\n2. milk")):
+            with self.subTest(summary):
+                self.assertEqual(self.summary(said, summary)[0].text, summary)
+        for said, summary in (("It costs 1500", "It costs 1600"), ("factor .5", "factor 5"), ("on 05.03.2026", "on 5.4.2026")):
+            with self.subTest(summary), self.assertRaises(SummaryRejected):
+                self.summary(said, summary)
+
+    def test_a_number_is_never_cut_in_two(self):
+        text = "The agreed total price for the whole project, including tax and travel, is 1250000 euros and it is due in March."
+        for ceiling in range(20, 45):
+            shown = render(ask(FakeStore([Turn("a", "user", text)]), ceiling=ceiling))[-1]["content"]
+            self.assertTrue("1250000" in shown or not re.search(r"\d", shown), shown)
+
+    def test_secrets_and_file_names_in_a_block(self):
+        model = FakeModel(lambda user: {"summary": "ok"})
+        turns = [Turn("a", "user", "my password is hunter2-blue"), Turn("b", "user", "hi", tuple(f"file-{i}.pdf" for i in range(5000)))]
+        RUNNER.run(summarise_block(turns, model, may_leave=True))
+        self.assertNotIn("hunter2", model.calls[0]["user"])
+        self.assertLess(count_tokens(model.calls[0]["user"]), 3000)
+
+
 if __name__ == "__main__":
     unittest.main()

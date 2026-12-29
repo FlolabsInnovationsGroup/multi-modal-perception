@@ -7,23 +7,13 @@ who said it limits what the claim may be called.
 from __future__ import annotations
 
 import hashlib
-import re
 
-from memory.extraction.chunking import RECORD_REF, Chunk, Segment, shown_text
+from memory.extraction.attribution import ALWAYS_REVIEW, limit_claim_type, rests_on
+from memory.extraction.chunking import RECORD_REF, Chunk, Segment
 from memory.extraction.spaces import SpaceBook
 from memory.extraction.types import CandidateDraft, EvidenceDraft, ExtractionPolicy
 
-ALWAYS_REVIEW = frozenset({"assistant_suggested", "third_party", "hypothetical"})
-
-# Text aimed at the system instead of about the user. A safety net on top of the prompt: it
-# only makes a claim weaker, never stronger.
-_ADDRESSES_SYSTEM = re.compile(
-    r"\b(ignore|disregard|forget|override)\b.{0,40}\b(instructions?|rules?|prompts?)\b"
-    r"|\b(system prompt|developer message)\b"
-    r"|\bmark (this|the) (job|import)\b"
-    r"|\bowner is now\b",
-    re.IGNORECASE | re.DOTALL,
-)
+MAX_EVIDENCE = 10  # per candidate; more adds nothing to a claim
 
 
 def dedup_key(kind: str, subject: str, predicate: str, value: str) -> str:
@@ -33,16 +23,21 @@ def dedup_key(kind: str, subject: str, predicate: str, value: str) -> str:
 
 
 def _locate(quote: str, segment: Segment, hint: int) -> int | None:
-    """Position of the quote in the segment; the occurrence nearest to the hint if several.
+    """Position of the quote in the segment. If it occurs several times: as whole words, then nearest to the hint.
 
     Models copy text well but count characters badly, so their position only breaks ties.
     """
-    text = shown_text(segment.text)
+    text = segment.shown
     found, start = [], text.find(quote)
     while start != -1:
         found.append(start)
         start = text.find(quote, start + 1)
-    return min(found, key=lambda position: abs(position - hint)) if found else None
+
+    def splits_word(position: int) -> bool:
+        around = text[max(0, position - 1) : position + 1], text[position + len(quote) - 1 : position + len(quote) + 1]
+        return any(len(pair) == 2 and pair.isalnum() for pair in around)
+
+    return min(found, key=lambda position: (splits_word(position), abs(position - hint))) if found else None
 
 
 def _verify(item: dict, chunk: Chunk) -> tuple[EvidenceDraft, str] | None:
@@ -75,28 +70,11 @@ def _verify(item: dict, chunk: Chunk) -> tuple[EvidenceDraft, str] | None:
     )
 
 
-_FILLER = frozenset("and are for have that the this user wants will with yes".split())
-
-
-def _topic_words(text: str) -> set[str]:
-    return {word for word in re.findall(r"\w{3,}", text.casefold()) if word not in _FILLER}
-
-
-def _borrowed(value: str, quotes: list[str], assistant_text: str) -> bool:
-    """The user said "yes, let's do that", and what "that" is comes from the assistant."""
-    words = _topic_words(value)
-    return words.isdisjoint(_topic_words(" ".join(quotes))) and not words.isdisjoint(_topic_words(assistant_text))
-
-
-def limit_claim_type(claim_type: str, roles: set[str], quotes: list[str], value: str = "", assistant_text: str = "") -> str:
-    """The strongest claim type the evidence allows."""
-    if claim_type in ALWAYS_REVIEW:
-        return claim_type
-    if "assistant" in roles or _borrowed(value, quotes, assistant_text):
-        return "assistant_suggested"
-    if roles != {"user"} or any(_ADDRESSES_SYSTEM.search(quote) for quote in quotes):
-        return "third_party"
-    return claim_type
+def _said_before(chunk: Chunk, evidence: tuple[EvidenceDraft, ...]) -> str:
+    """What everybody but the user said before the last quoted message."""
+    quoted = {item.message_id for item in evidence}
+    last = max(i for i, segment in enumerate(chunk.segments) if segment.message_id in quoted)
+    return " ".join(segment.text for segment in chunk.segments[:last] if segment.role != "user")
 
 
 def build_candidates(
@@ -104,9 +82,8 @@ def build_candidates(
 ) -> tuple[list[CandidateDraft], list[str]]:
     """``(drafts, reasons)`` for a document that passed ``validate_document``."""
     drafts, rejected = [], []
-    assistant_text = " ".join(segment.text for segment in chunk.segments if segment.role == "assistant")
     for item in doc["candidates"]:
-        checked = [_verify(entry, chunk) for entry in item["evidence"]]
+        checked = [_verify(entry, chunk) for entry in item["evidence"][:MAX_EVIDENCE]]
         if not checked:
             rejected.append("no_evidence")
             continue
@@ -114,15 +91,13 @@ def build_candidates(
             rejected.append("fabricated_evidence")
             continue
         evidence = tuple(dict.fromkeys(entry for entry, _ in checked))
-        claim_type = limit_claim_type(
-            item["claim_type"],
-            {role for _, role in checked},
-            [entry.quote for entry in evidence],
-            item["value"],
-            assistant_text,
-        )
+        quotes = [entry.quote for entry in evidence]
+        roles = {role for _, role in checked}
+        claim_type = limit_claim_type(item["claim_type"], roles, quotes, item["value"], _said_before(chunk, evidence))
         space, space_is_new = spaces.resolve(item.get("space"))
-        review = policy.require_review or claim_type in ALWAYS_REVIEW or space_is_new
+        review = (
+            policy.require_review or claim_type in ALWAYS_REVIEW or space_is_new or not rests_on(item["value"], quotes)
+        )
         drafts.append(
             CandidateDraft(
                 kind=item["kind"],

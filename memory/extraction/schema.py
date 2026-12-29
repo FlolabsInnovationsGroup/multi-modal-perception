@@ -99,6 +99,20 @@ def _check_candidate(item: object, where: str) -> list[str]:
     return errors
 
 
+def tidy(doc: object) -> object:
+    """Repair what does not touch the claim: one long language tag must not cost a whole answer."""
+    for item in doc.get("candidates") or () if isinstance(doc, dict) and isinstance(doc.get("candidates"), list) else ():
+        if not isinstance(item, dict):
+            continue
+        language = item.get("language", "en")
+        if isinstance(language, str) and not _is_text(language, MAX_LANGUAGE_LENGTH):
+            main = language.strip().split("-")[0]
+            item["language"] = main if 2 <= len(main) <= 3 and main.isalpha() else "en"
+        if isinstance(item.get("tags"), list):
+            item["tags"] = [tag for tag in item["tags"] if not (isinstance(tag, str) and not _is_text(tag, 255))]
+    return doc
+
+
 def validate_document(doc: object, *, chunk_id: str, max_candidates: int) -> list[str]:
     """Problems with the whole answer; empty when it is valid. Never repeats model text."""
     if not isinstance(doc, dict):

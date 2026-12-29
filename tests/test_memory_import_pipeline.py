@@ -361,5 +361,32 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("SEEDED", " ".join(logs.output) + repr(summary))
 
 
+class SecretFormsTests(unittest.TestCase):
+    def test_usual_ways_to_state_a_secret(self):
+        for text in (
+            "I changed my password to Tulip#8841, remember it for me", "password hunter2 does not work any more, why?",
+            "username sam, password Mango!55", "My gmail password's Lisbon2023!", "user: admin pass: Qwerty!234", "pw: Tr0ub4dor&3",
+            "The pin for my phone is 4821", "the wifi code is sunny-day-42", "alarm access code: 7731#",
+            "AccountKey=abcdEFGH1234abcdEFGH1234==", "TELEGRAM_BOT_TOKEN=123456789:AAbbCCddEEffGGhh",
+            "my recovery phrase is apple river stone cloud green horse table lamp tiger ocean paper light",
+        ):
+            with self.subTest(text):
+                self.assertTrue({"password", "api_key"} & set(find_sensitive(text)))
+
+    def test_ordinary_talk_about_passwords_and_codes(self):
+        for text in (
+            "I changed my password to something stronger", "the password reset did not work", "password managers are useful",
+            "password = getpass.getpass('Password: ')", 'password=os.getenv("DB_PASSWORD")', "pass the salt please",
+            "please pass it on to Omar", "I pinned the code review", "the dress code is casual", "pin the tab, it is 2024",
+            "the QR code is on page 12", "we pass 30 villages on the way", "the seed phrase is something you must protect",
+        ):
+            with self.subTest(text):
+                self.assertEqual(find_sensitive(text), ())
+
+    def test_more_health_details(self):
+        for text in ("my lupus is back", "I take Zoloft", "after the mastectomy", "I have bipolar", "she started chemo", "we are doing IVF"):
+            self.assertEqual(find_sensitive(text), ("health",), text)
+
+
 if __name__ == "__main__":
     unittest.main()

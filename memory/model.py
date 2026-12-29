@@ -6,13 +6,21 @@ from typing import Protocol
 
 
 class ModelUnavailable(Exception):
-    """The model could not be reached. Messages never contain the prompt."""
+    """The model could not be reached; trying again later can work. Messages never contain the prompt."""
+
+    def __init__(self, *args: object, retry_after: float | None = None) -> None:
+        super().__init__(*args)
+        self.retry_after = retry_after  # seconds the provider asked us to wait
+
+
+class ModelMisconfigured(Exception):
+    """Wrong key, no permission or no such model. Trying again does not help until somebody fixes it."""
 
 
 class JsonModel(Protocol):
     async def complete_json(self, *, system: str, user: str, schema: dict, timeout_s: float) -> dict:
         """The model's JSON answer.
 
-        Raises ``ModelUnavailable`` when the model cannot be reached and ``ValueError`` when
-        the answer is not JSON.
+        Raises ``ModelUnavailable`` when the model cannot be reached, ``ModelMisconfigured`` when it
+        never will be, and ``ValueError`` when the answer is not JSON.
         """

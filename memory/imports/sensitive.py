@@ -1,7 +1,7 @@
 """Hold back messages with secrets or health details before any text reaches a model.
 
-This is a minimal net, not a classifier. It knows common key formats, English "password is"
-statements, payment card numbers and a short list of English health words. It misses secrets
+This is a minimal net, not a classifier. It knows common key formats, the usual English ways to
+state a password, payment card numbers and a short list of English health words. It misses secrets
 without a known shape, other languages, rare conditions, and anything written to avoid it. Each
 message is judged alone: a reply that repeats a password without calling it one is not caught.
 It also holds back some harmless messages, because a lost memory costs less than a leaked secret.
@@ -46,8 +46,8 @@ _API_KEY = re.compile(
 )
 # "api_key = ...", "Bearer ...": no known shape, so the value must be long and hold a digit.
 _NAMED_KEY = re.compile(
-    r"(?:(?:api|secret|access|private)[ _-]?key|token|secret)"
-    r"[\"'`*]{0,3}\s{0,20}(?:=|:|\bis\b)[\s\"'`*]{0,5}(?=[^\s0-9]{0,60}[0-9])[\w.+/=~-]{16}"
+    r"(?:(?:api|secret|access|private|account)[ _-]?key|token|secret)"
+    r"[\"'`*]{0,3}\s{0,20}(?:=|:|\bis\b)[\s\"'`*]{0,5}(?=[^\s0-9]{0,60}[0-9])[\w.+/=~:-]{16}"
     r"|\bbearer\s{1,3}(?=[^\s0-9]{0,60}[0-9])[\w.+/=~-]{20}",
     re.IGNORECASE | re.ASCII,
 )
@@ -59,6 +59,20 @@ _PASSWORD = re.compile(
     r"(?P<quote>[\"'`*\u201c\u2018]{0,3})(?P<value>[^\s\"'`*\u201d\u2019]{1,64})",
     re.IGNORECASE,
 )
+# "password hunter2", "password's hunter2", "changed my password to hunter2", "pw: hunter2". Less clear than
+# "is", so the value must look like a password: see _looks_secret.
+_LOOSE_PASSWORD = re.compile(
+    r"\b(?:password|passwd|passcode|passphrase|pwd|pass|pw)(?:'s)?"
+    r"(?:\s{0,3}[:=]\s{0,3}|\s{1,3}(?:to\s{1,3}|->\s{0,3})?)[\"'`*]{0,3}(?P<value>[^\s\"'`*]{5,64})",
+    re.IGNORECASE,
+)
+_CODE = re.compile(
+    r"\b(?:(?:my|the|your|our|his|her)\s{1,3}pin|(?:alarm|door|gate|entry|access|security|unlock|wi-?fi)\s{1,3}(?:\w{1,12}\s{1,3}){0,2}(?:code|key))\b"
+    r"[^\n.,?!]{0,40}?(?:\bis|:|=)\s{0,3}(?=\S{0,30}[0-9])[\w#*-]{3,32}",
+    re.IGNORECASE,
+)
+_RECOVERY = re.compile(r"\b(?:recovery|seed|backup)\s{1,3}phrase\b[^a-z]{0,5}(?:is\b[^a-z]{0,5})?(?:[a-z]{3,8}[\s,]{1,3}){11}[a-z]{3,8}", re.IGNORECASE)
+_PROGRAM_CODE = re.compile(r"[A-Za-z_][\w.]{0,60}[(\[]")  # password = getpass(...), form["password"]
 _PIN = re.compile(r"\b(?:pin|pin code|pin number|cvv|cvc)\s{0,3}(?:=|:|\bis\b)\s{0,3}[0-9]{3,8}\b", re.IGNORECASE)
 _URL_LOGIN = re.compile(r"://[^\s:/@]{0,100}:[^\s/@]{1,100}@")
 # Words that follow "password is" or "password:" when no password is given.
@@ -95,7 +109,9 @@ _HEALTH_TERMS = (
     "tumou?rs?", "chemotherapy", "biopsy", "dialysis", "diabetes", "diabetic", "insulin", "asthma", "arthritis",
     "hypertension", "hepatitis", "hiv", "herpes", "chlamydia", "endometriosis", "pregnant", "pregnancy",
     "miscarriage", "infertility", "abortion", "anorexia", "bulimia", "surgery", "psychiatrist", "hospitali[sz]ed",
-    "prescribed", "sertraline", "prozac", "xanax", "metformin",
+    "prescribed", "lupus", "crohn'?s", "ocd", "celiac", "coeliac", "mastectomy", "high cholesterol", "ivf", "chemo",
+    "rehab", "lithium", "zoloft", "i have bipolar", "i am bipolar", "i'm bipolar", "torn (?:acl|ligament|meniscus)",
+    "sertraline", "prozac", "xanax", "metformin",
 )
 _HEALTH = re.compile(rf"\b(?:{'|'.join(_HEALTH_TERMS)})\b".replace(" ", r"[\s-]"), re.IGNORECASE)
 
@@ -121,9 +137,19 @@ def _is_card(digits: str) -> bool:
 def _states_password(text: str) -> bool:
     for match in _PASSWORD.finditer(text):
         value = match["value"].rstrip(".,;:!?)")
-        if len(value) >= _MIN_PASSWORD_LENGTH and (match["quote"] or value.lower() not in _NOT_A_PASSWORD):
+        if match["quote"] and len(value) >= _MIN_PASSWORD_LENGTH:
             return True
-    return _PIN.search(text) is not None or _URL_LOGIN.search(text) is not None
+        if len(value) >= _MIN_PASSWORD_LENGTH and value.lower() not in _NOT_A_PASSWORD and not _PROGRAM_CODE.match(value):
+            return True
+    if any(_looks_secret(match["value"].rstrip(".,;:!?)")) for match in _LOOSE_PASSWORD.finditer(text)):
+        return True
+    return any(pattern.search(text) for pattern in (_PIN, _CODE, _RECOVERY, _URL_LOGIN))
+
+
+def _looks_secret(value: str) -> bool:
+    """Letters mixed with a digit or a special sign, as passwords are and ordinary words are not."""
+    mixed = any(ch.isalpha() for ch in value) and any(not ch.isalpha() and ch not in "-'/." for ch in value)
+    return len(value) >= 5 and mixed and not _PROGRAM_CODE.match(value)
 
 
 def find_sensitive(text: str) -> tuple[str, ...]:
@@ -139,6 +165,11 @@ def find_sensitive(text: str) -> tuple[str, ...]:
     return tuple(category for category, hit in found.items() if hit)
 
 
+def must_stay(text: str, *, health_consent: bool) -> list[str]:
+    """Why this text must not go to a model; empty when it may. Nothing allows a secret."""
+    return [code for code in find_sensitive(text) if not (code == HEALTH and health_consent)]
+
+
 @dataclass(frozen=True)
 class Screened:
     records: tuple[NormalizedRecord, ...]
@@ -147,11 +178,12 @@ class Screened:
     withheld_by_category: dict[str, int]  # a message with two categories counts in both
 
 
-def screen(records: Sequence[NormalizedRecord], *, health_consent: bool = False) -> Screened:
+def screen(records: Sequence[NormalizedRecord], *, health_consent: bool = False, need_user: bool = True) -> Screened:
     """The records without the messages that must not leave.
 
     ``health_consent`` is the user's own yes to sending health details. Nothing allows a secret.
-    A conversation is skipped when no message of the user remains.
+    A conversation is skipped when no message of the user remains, or with ``need_user`` off (pasted
+    text, where the speaker may be unknown) when nothing remains.
     """
     kept, withheld = [], 0
     conversations: Counter[str] = Counter()
@@ -159,13 +191,13 @@ def screen(records: Sequence[NormalizedRecord], *, health_consent: bool = False)
     for record in records:
         remaining = []
         for message in record.messages:
-            found = [code for code in find_sensitive(message.text) if not (code == HEALTH and health_consent)]
+            found = must_stay(message.text, health_consent=health_consent)
             if found:
                 withheld += 1
                 categories.update(found)
             else:
                 remaining.append(message)
-        if has_user_message(remaining):
+        if has_user_message(remaining) if need_user else remaining:
             kept.append(replace(record, messages=tuple(remaining)))
         else:
             conversations[WITHHELD] += 1

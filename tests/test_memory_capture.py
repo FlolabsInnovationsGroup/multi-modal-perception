@@ -74,8 +74,16 @@ class SecretTests(unittest.TestCase):
         self.assertNotIn("hunter2", client.calls[0]["user"])
         self.assertIn("I like the sea", client.calls[0]["user"])
 
-    def test_health_is_left_to_the_user(self):
-        self.assertIsNone(capture(answering(), "I was diagnosed with asthma last year").skipped)
+    def test_health_details_need_the_users_consent(self):
+        text, context = "I was diagnosed with asthma last year", [msg("a", "My wife had a miscarriage"), msg("b", "I like the sea")]
+        client = answering()
+        self.assertEqual((capture(client, text, context).skipped, client.calls), ("health_without_consent", []))
+        capture(client, "I moved to Lisbon in March.", context)
+        self.assertNotIn("miscarriage", client.calls[0]["user"])
+        self.assertIn("I like the sea", client.calls[0]["user"])
+        agreed = answering()
+        self.assertIsNone(capture(agreed, text, context, switch=CaptureSwitch(True, health_consent=True)).skipped)
+        self.assertIn("miscarriage", agreed.calls[0]["user"])
 
 
 class SlowStoreTests(unittest.TestCase):

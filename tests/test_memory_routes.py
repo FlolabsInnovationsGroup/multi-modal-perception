@@ -4,6 +4,7 @@ Run from the repository root:
     python -m unittest discover -s tests -p "test_memory_routes.py"
 """
 
+import asyncio
 import json
 import os
 import re
@@ -121,7 +122,67 @@ class WorkingTests(RouteTests):
         records = [conversation(message("I like tea")), conversation(message("I like jazz"), record_id="c-2")]
         response = await self.post("import", {"records": records, "policy": POLICY}, fake)
         self.assertEqual((response.status_code, len(response.json()["drafts"]), response.json()["failed"]),
-                         (200, 1, [{"conversation_id": "c-2", "error": "unavailable"}]))
+                         (200, 1, [{"conversation_id": "c-2", "error": "unavailable", "retryable": True}]))
+
+    async def test_extract_holds_back_secrets_and_health_too(self):
+        records = [conversation(message("I like tea", role="unknown"), message("my password is hunter2-blue", message_id="m-2"),
+                                message("I was diagnosed with asthma", message_id="m-3"))]
+        for consent, withheld in ((False, {"password": 1, "health": 1}), (True, {"password": 1})):
+            fake = quoting("I like tea")
+            result = (await self.post("extract", {"records": records, "policy": POLICY, "health_consent": consent}, fake)).json()
+            sent = fake.calls[0]["messages"][1]["content"]
+            self.assertEqual((result["withheld_by_category"], "hunter2" in sent, "asthma" in sent), (withheld, False, consent))
+
+    async def test_health_consent_works_for_import_and_capture(self):
+        text = "I was diagnosed with asthma"
+        fake = quoting()
+        await self.post("import", {"records": [conversation(message(text))], "policy": POLICY, "health_consent": True}, fake)
+        body = {"chat_id": "7", "message": message(text), "policy": POLICY}
+        refused = await self.post("capture", {**body, "switch": {"enabled": True}}, fake)
+        self.assertEqual((refused.json()["skipped"], len(fake.calls)), ("health_without_consent", 1))
+        await self.post("capture", {**body, "switch": {"enabled": True, "health_consent": True}}, fake)
+        self.assertEqual(len(fake.calls), 2)
+
+    async def test_the_users_spaces_reach_import_and_capture(self):
+        spaces = [{"key": "Drone Racing"}]
+        for path, body in (("import", {"records": [conversation(message("I like tea very much"))]}),
+                           ("capture", {"chat_id": "7", "message": message("I like tea very much"), "switch": {"enabled": True}})):
+            fake = quoting("I like tea", space="drone racing")
+            result = (await self.post(path, {**body, "policy": POLICY, "spaces": spaces}, fake)).json()
+            draft = (result.get("drafts") or result.get("candidates"))[0]
+            self.assertEqual((draft["space"], draft["space_is_new"]), ("Drone Racing", False), path)
+
+    async def test_a_large_excluded_conversation_does_not_count(self):
+        records = [conversation(message("word " * 60_000)), conversation(message("I like tea"), record_id="c-2")]
+        response = await self.post("import", {"records": records, "policy": POLICY, "excluded": ["c-1"]}, quoting("I like tea"))
+        self.assertEqual((response.status_code, len(response.json()["drafts"])), (200, 1))
+
+    async def test_a_failed_conversation_is_listed_once(self):
+        fake = FakeOpenAI(lambda user: document(user, candidate("I like tea")) if "I like tea" in user else openai.APIConnectionError(request=REQUEST))
+        records = [conversation(message("I like tea")), conversation(message("word " * 4000), record_id="c-2")]
+        for path in ("extract", "import"):
+            result = (await self.post(path, {"records": records, "policy": POLICY}, fake)).json()
+            self.assertEqual(result["failed"], [{"conversation_id": "c-2", "error": "unavailable", "retryable": True}])
+
+    async def test_half_an_emoji_in_a_request_becomes_one_sign(self):
+        fake = quoting("I like tea")
+        response = await self.post("extract", json.dumps(extract_body("\ud83d I like tea \U0001f375")), fake)
+        self.assertEqual((response.status_code, response.json()["drafts"][0]["evidence"][0]["span_start"]), (200, 2), response.text)
+        self.assertIn("? I like tea \U0001f375", fake.calls[0]["messages"][1]["content"])
+
+    async def test_total_tokens_adds_up_all_calls(self):
+        records = [conversation(message("I like tea"), record_id=str(i)) for i in range(3)]
+        self.assertEqual((await self.post("extract", {"records": records, "policy": POLICY}, quoting())).json()["total_tokens"], 33)
+
+    async def test_history_for_the_website_and_what_was_left_out(self):
+        turns = [{"turn_id": "1", "role": "user", "text": "hello"}]
+        recalled = [{"turn_id": f"r{i}", "role": "user", "text": f"old {i}"} for i in range(15)]
+        body = {"question": " ", "ceiling": 9000, "chat_kind": "brain", "turns": turns, "recalled": recalled, "question_files": ["plan.pdf"]}
+        result = (await self.post("history", body)).json()
+        self.assertEqual(result["left_out"]["recalled"], 5)
+        self.assertIn("plan.pdf", result["messages"][0]["content"])
+        website = (await self.post("history", {**body, "chat_kind": "website"})).json()
+        self.assertEqual(website["messages"], [{"role": "user", "content": "hello"}])
 
     async def test_capture_on_and_off(self):
         text = "I moved to Lisbon in March"
@@ -214,11 +275,15 @@ class ErrorTests(RouteTests):
         twice = [conversation(message("a")), conversation(message("b"))]
         cases = [
             ("extract", "{SECRET"), ("extract", "[" * 100_000), ("extract", b"\xff\xfe"), ("extract", extract_body(SECRET=1)),
-            ("extract", extract_body(records=twice)), ("extract", extract_body(spaces=[{"key": "!!!"}])),
+            ("extract", extract_body(records=twice)), ("extract", extract_body(spaces=[{"key": "Work"}, {"key": "work"}])),
             ("extract", extract_body(policy={"allow_external_extraction": "false"})), ("extract", extract_body(policy={})),
             ("extract", {**extract_body(), "records": [conversation(message("a", role="SECRET"))]}),
             ("rank", {"question": "?", "items": [{"key": "a", "text": "SECRET"}]}),
             ("summarise", {"turns": [], "may_leave": True}),
+            ("summarise", {"turns": [{"turn_id": str(i), "role": "user", "text": "a"} for i in range(201)], "may_leave": True}),
+            ("extract", extract_body(spaces=[{"key": f"s{i}"} for i in range(101)])),
+            ("extract", {**extract_body(), "records": [conversation(message("a"), message("b"))]}),
+            ("rank", {"question": "?", "items": [{"key": "a", "text": "x", "may_leave": True}] * 2}),
             ("history", {"question": "?", "ceiling": 9, "chat_kind": "SECRET", "turns": []}),
         ]
         for path, body in cases:
@@ -242,6 +307,37 @@ class ErrorTests(RouteTests):
         with mock.patch.dict(os.environ):
             del os.environ["OPENAI_API_KEY"]
             self.assert_error(await self.post("extract", extract_body()), 503, "not_configured")
+            off = {"chat_id": "7", "message": message("I moved to Lisbon in March " * 9000), "switch": {"enabled": False}, "policy": POLICY}
+            self.assertEqual((await self.post("capture", off)).json()["skipped"], "capture_off")
+            ranked = await self.post("rank", {"question": "?", "items": [{"key": k, "text": k, "may_leave": True} for k in "ab"]})
+            self.assertEqual((ranked.json()["keys"], ranked.json()["fallback"]), (["a", "b"], "not_configured"))
+
+    async def test_a_wrong_key_is_not_worth_another_try(self):
+        for kind, status in ((openai.AuthenticationError, 401), (openai.PermissionDeniedError, 403), (openai.NotFoundError, 404)):
+            for path in ("extract", "import"):
+                fake = FakeOpenAI(lambda user: status_error(kind, status))
+                self.assert_error(await self.post(path, extract_body(), fake), 503, "not_configured")
+                self.assertEqual(len(fake.calls), 1)
+
+    async def test_a_wrong_setting_is_a_proper_error(self):
+        with mock.patch.dict(os.environ, {"MEMORY_RERANK_TOP": "many"}):
+            self.assert_error(await self.post("extract", extract_body(), quoting()), 503, "not_configured")
+
+    async def test_work_stops_when_the_caller_has_gone(self):
+        fake = quoting()
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def slow(**kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.set()
+
+        fake.chat.completions.create = slow
+        with mock.patch.object(memory_routes.Request, "is_disconnected", mock.AsyncMock(return_value=True)):
+            self.assert_error(await self.post("extract", extract_body(), fake), 499, "caller_gone")
+        self.assertTrue(started.is_set() and stopped.is_set())
 
 
 class ModelCallTests(RouteTests):

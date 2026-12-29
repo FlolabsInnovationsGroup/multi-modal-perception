@@ -116,6 +116,23 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((response.status_code, response.json()),
                                      (status, {"detail": "The AI service is temporarily unavailable."}))
 
+    async def test_failed_transcription_and_empty_answers_are_errors_too(self):
+        request = httpx.Request("POST", "https://provider.test")
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-provider-key-redacted"}):
+            service = UltraFastOpenAIService()
+        empty = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=""))], usage=None)
+        create = mock.AsyncMock(return_value=empty)
+        transcribe = mock.AsyncMock(side_effect=openai.APITimeoutError(request))
+        service._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+                                          audio=SimpleNamespace(transcriptions=SimpleNamespace(create=transcribe)))
+        for path, route in (("/process", process_route), ("/openAI", openai_route)):
+            with mock.patch.object(route, "get_ultra_fast_service", return_value=service):
+                spoken = await self.request("POST", path, files={"audio_file": ("a.wav", b"RIFF", "audio/wav")})
+                self.assertEqual(spoken.status_code, 504, path)
+                for _ in range(2):  # an empty answer is not remembered
+                    self.assertEqual((await self.request("POST", path, data={"text_input": f"Empty {path}"})).status_code, 502)
+        self.assertEqual(create.await_count, 4)
+
     async def test_health_docs_and_openapi(self):
         self.assertEqual((await self.request("GET", "/health")).json(), {"status": "healthy"})
         spec = await self.request("GET", "/openapi.json")

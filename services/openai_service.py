@@ -67,6 +67,13 @@ class ChatGenerationError(Exception):
         self.status = status  # HTTP status for the caller: 502, 503 or 504
 
 
+def failure_status(exc: Exception) -> int:
+    """504 for a timeout, 503 when trying again later can help, else 502."""
+    if isinstance(exc, APITimeoutError):  # a subclass of APIConnectionError: check first
+        return 504
+    return 503 if isinstance(exc, (APIConnectionError, RateLimitError)) else 502
+
+
 class SpeechSynthesisError(Exception):
     """A failed synthesis. `reason` is one of a fixed set of words, safe to log."""
 
@@ -123,6 +130,10 @@ class UltraFastOpenAIService:
             content = (response.choices[0].message.content or "").strip()
             total_tokens = response.usage.total_tokens if response.usage else 0
 
+            if not content:  # nothing to show, and it must not be remembered as the answer
+                logger.warning("Chat generation returned no text.")
+                raise ChatGenerationError(502)
+
             async with self._lock:
                 self._cache[cache_key] = content
 
@@ -130,14 +141,12 @@ class UltraFastOpenAIService:
 
             return content, total_tokens
 
+        except ChatGenerationError:
+            raise
         except Exception as exc:  # noqa: BLE001
             # Only the error type: never the input, the answer or the provider's message.
             logger.warning("Chat generation failed: %s", type(exc).__name__)
-            if isinstance(exc, APITimeoutError):  # a subclass of APIConnectionError: check first
-                status = 504
-            else:
-                status = 503 if isinstance(exc, (APIConnectionError, RateLimitError)) else 502
-            raise ChatGenerationError(status) from None
+            raise ChatGenerationError(failure_status(exc)) from None
 
     async def transcribe_audio(
         self,
@@ -225,7 +234,11 @@ class UltraFastOpenAIService:
         audio_filename: str = "audio.wav",
     ) -> tuple[str, int]:
         normalized_text = (text_input or "").strip()
-        transcript = await self.transcribe_audio(audio_bytes, audio_filename)
+        try:
+            transcript = await self.transcribe_audio(audio_bytes, audio_filename)
+        except OpenAIError as exc:
+            logger.warning("Transcription failed: %s", type(exc).__name__)
+            raise ChatGenerationError(failure_status(exc)) from None
 
         if normalized_text and transcript:
             user_message = (

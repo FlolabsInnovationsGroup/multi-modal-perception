@@ -5,9 +5,18 @@ from __future__ import annotations
 import json
 import logging
 
-from openai import AsyncOpenAI, BadRequestError, OpenAIError, UnprocessableEntityError
+from openai import (
+    APIStatusError,
+    AsyncOpenAI,
+    AuthenticationError,
+    BadRequestError,
+    NotFoundError,
+    OpenAIError,
+    PermissionDeniedError,
+    UnprocessableEntityError,
+)
 
-from memory.model import ModelUnavailable
+from memory.model import ModelMisconfigured, ModelUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +47,10 @@ class OpenAIJsonModel:
             )
         except (BadRequestError, UnprocessableEntityError):
             raise ValueError("the model refused the request") from None
-        except OpenAIError as exc:
-            raise ModelUnavailable(type(exc).__name__) from None
+        except (AuthenticationError, PermissionDeniedError, NotFoundError) as exc:
+            raise ModelMisconfigured(type(exc).__name__) from None
+        except (OpenAIError, ValueError) as exc:  # ValueError: the body of the response itself was broken
+            raise ModelUnavailable(type(exc).__name__, retry_after=_retry_after(exc)) from None
         used = response.usage.total_tokens if response.usage else 0
         self.total_tokens += used
         logger.info("Memory model call: %s, %d tokens", self._model, used)
@@ -54,6 +65,13 @@ class OpenAIJsonModel:
             return answer
         except (ValueError, RecursionError):
             raise ValueError("the answer is not JSON") from None
+
+
+def _retry_after(exc: Exception) -> float | None:
+    try:
+        return max(0.0, float(exc.response.headers["retry-after"])) if isinstance(exc, APIStatusError) else None
+    except (KeyError, ValueError):
+        return None
 
 
 def _sendable(text: str) -> str:

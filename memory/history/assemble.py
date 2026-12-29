@@ -16,7 +16,7 @@ from typing import TypeVar
 
 from memory.history.types import DocumentChunk, HistoryBundle, HistoryStore, Summary, Turn
 from memory.settings import MemorySettings
-from memory.tokens import count_tokens, cut
+from memory.tokens import count_tokens, cut, number_across
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _turn_tokens(turn: Turn) -> int:
 
 def _inert(text: str) -> str:
     """Text that cannot open or close our tags: such a tag loses its bracket."""
-    return _TAG_START.sub(lambda signs: signs[0].replace("<", "\u2039"), text)
+    return _TAG_START.sub(lambda signs: signs[0].replace("<", "\u2039").replace("\uff1c", "\u2039"), text)
 
 
 def _show(item: Turn | Summary | DocumentChunk) -> str:
@@ -93,6 +93,7 @@ def _shorten(text: str, budget: int) -> str:
     for mark in (CUT_MARK, ""):
         room = budget - count_tokens(mark)
         piece = cut(text, room) if room > 0 else ""
+        piece = piece[: number_across(text, len(piece))[0]]  # half a number would be a wrong number
         # ``cut`` always returns one character, and one character can be more than one token.
         if piece.strip() and count_tokens(piece) <= room:
             return piece + mark

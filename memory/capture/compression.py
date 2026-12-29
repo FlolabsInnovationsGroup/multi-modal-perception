@@ -10,9 +10,9 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import astuple, replace
 
-from memory.extraction.spaces import OTHER
+from memory.extraction.attribution import ALWAYS_REVIEW
+from memory.extraction.spaces import OTHER, space_key
 from memory.extraction.types import CandidateDraft
-from memory.extraction.validation import ALWAYS_REVIEW
 
 # Strongest first.
 CLAIM_STRENGTH = ("explicit", "inferred", "imported_summary", "hypothetical", "assistant_suggested", "third_party")
@@ -37,7 +37,7 @@ def claim_text(memory: CandidateDraft) -> str:
 
 def _merge(parts: Sequence[CandidateDraft]) -> CandidateDraft:
     votes = Counter(part.space for part in parts)
-    space = min(votes, key=lambda name: (name == OTHER, -votes[name], name))
+    space = min(votes, key=lambda name: (space_key(name) == OTHER, -votes[name], name))
     space_is_new = all(part.space_is_new for part in parts if part.space == space)
     claim_type = min((part.claim_type for part in parts), key=CLAIM_STRENGTH.index)
     review = (

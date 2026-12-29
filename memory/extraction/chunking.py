@@ -11,13 +11,15 @@ import html
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 
 from memory.extraction.types import NormalizedRecord
 from memory.tokens import count_tokens, fitting_end
 
 ROLES = frozenset({"user", "assistant", "system", "tool"})
 RECORD_REF = "r1"  # one conversation per chunk
-_TAG_START = re.compile(r"<(?=\s*/?\s*record\b)", re.IGNORECASE)
+# Also with invisible or full-width signs in between, which a model may read past.
+_TAG_START = re.compile("[<\uff1c](?=[^\\w<\uff1c]*+record)", re.IGNORECASE)
 _BREAKS = (re.compile(r"\n\s*\n"), re.compile(r"(?<=[.!?])\s+|\n"), re.compile(r"\s+"))
 
 
@@ -30,6 +32,10 @@ class Segment:
     role: str
     text: str
     offset: int  # where the piece starts in the message
+
+    @cached_property
+    def shown(self) -> str:
+        return shown_text(self.text)
 
 
 @dataclass(frozen=True)
@@ -51,7 +57,7 @@ def shown_text(text: str) -> str:
 def render_segment(segment: Segment) -> str:
     return (
         f'<record id="{RECORD_REF}" message="{html.escape(segment.ref)}" role="{html.escape(segment.role)}">\n'
-        f"{shown_text(segment.text)}\n</record>"
+        f"{segment.shown}\n</record>"
     )
 
 

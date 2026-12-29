@@ -6,6 +6,7 @@ sent to a model and nothing is produced.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
@@ -13,7 +14,7 @@ from memory.extraction.chunking import ROLES, Segment, render_segment
 from memory.extraction.service import UNAVAILABLE, ExtractionService
 from memory.extraction.spaces import Space
 from memory.extraction.types import CandidateDraft, ExtractionPolicy, NormalizedMessage, NormalizedRecord
-from memory.imports.sensitive import HEALTH, find_sensitive
+from memory.imports.sensitive import HEALTH, must_stay
 from memory.settings import MemorySettings
 from memory.tokens import count_tokens, fitting_end
 
@@ -25,12 +26,14 @@ CHAT_PAUSED = "chat_paused"
 NOT_THE_USER = "not_the_user"
 TOO_SHORT = "too_short"
 SECRET = "secret"
+HEALTH_WITHOUT_CONSENT = "health_without_consent"
 
 
 @dataclass(frozen=True)
 class CaptureSwitch:
     enabled: bool = False  # the user's own switch
     paused: bool = False  # this chat only
+    health_consent: bool = False  # the user agreed that health details go to the AI model
 
 
 @dataclass(frozen=True)
@@ -59,14 +62,13 @@ def skip_reason(
         return CHAT_PAUSED
     if message.role != "user":
         return NOT_THE_USER
-    if len(message.text.strip()) < settings.capture_min_chars:
+    # In bytes: a sentence in Chinese or Korean says as much with far fewer characters.
+    if len(message.text.strip().encode("utf-8", "replace")) < settings.capture_min_chars:
         return TOO_SHORT
-    return SECRET if _has_secret(message.text) else None
-
-
-def _has_secret(text: str) -> bool:
-    """A password, key or card number must never become a memory. Health is the user's choice in review."""
-    return any(category != HEALTH for category in find_sensitive(text))
+    found = must_stay(message.text, health_consent=switch.health_consent is True)
+    if found:
+        return HEALTH_WITHOUT_CONSENT if found == [HEALTH] else SECRET
+    return None
 
 
 def _fit_context(
@@ -126,15 +128,17 @@ async def capture_message(
     not help) or ``ExtractionNotAllowed`` (nothing was sent).
     """
     settings = settings or MemorySettings.from_env()
-    reason = skip_reason(message, switch, settings)
+    reason = await asyncio.to_thread(skip_reason, message, switch, settings)  # a long message takes a moment
     if reason:
         return CaptureResult(chat_id, message.message_id, skipped=reason)
 
     max_tokens = policy.max_chunk_tokens or settings.max_chunk_tokens
     # A repeated id counts once, as its newest version: evidence names a message by its id alone.
     earlier = {item.message_id: item for item in context if item.message_id != message.message_id}
-    earlier = {key: item for key, item in earlier.items() if not _has_secret(item.text)}
-    kept, cut_off = _fit_context(message, [*earlier.values()][-settings.capture_context_messages :], max_tokens)
+    consent = switch.health_consent is True
+    recent = [*earlier.values()][-settings.capture_context_messages :]
+    kept, cut_off = _fit_context(message, recent, max_tokens)
+    kept = [item for item in kept if not must_stay(item.text, health_consent=consent)]
     outcome = await service.extract(
         [NormalizedRecord(chat_id, PROVIDER, (*kept, message))],
         replace(policy, require_review=True, max_chunk_tokens=max_tokens),
@@ -154,5 +158,5 @@ async def capture_message(
         rejected_candidates=outcome.rejected_candidates,
         chunks_total=outcome.chunks_total,
         chunks_failed=outcome.chunks_failed,
-        retryable=any(line.endswith(f": {UNAVAILABLE}") for line in outcome.diagnostics),
+        retryable=UNAVAILABLE in outcome.failed.values(),
     )

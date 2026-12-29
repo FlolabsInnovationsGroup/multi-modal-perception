@@ -11,7 +11,7 @@ from typing import Protocol
 
 from memory.extraction.types import EvidenceDraft, NormalizedMessage
 from memory.settings import MemorySettings
-from memory.tokens import count_tokens
+from memory.tokens import count_tokens, number_across
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +21,6 @@ NO_ROOM = "no_room"  # the quote does not fit in the token limit
 UNAVAILABLE = "unavailable"  # the store failed; trying again can work
 
 # "4,500", "12.5" and "12 500" are one number each.
-_NUMBER = re.compile(r"\d+(?:[.,' \u00a0\u202f]\d{3}(?!\d)|[.,]\d+)*")
-_NUMBER_SIGNS = ".,' \u00a0\u202f"
 
 
 @dataclass(frozen=True)
@@ -67,19 +65,6 @@ def source_of(item: EvidenceDraft) -> SourceRef:
     return SourceRef(item.provider, item.record_id, item.message_id)
 
 
-def _number_across(text: str, at: int) -> tuple[int, int]:
-    """Start and end of the number that a cut at this position would split, else the position."""
-    begin = at
-    while begin and (text[begin - 1].isdecimal() or text[begin - 1] in _NUMBER_SIGNS):
-        begin -= 1
-    for number in _NUMBER.finditer(text, begin):
-        if number.start() >= at:
-            break
-        if number.end() > at:
-            return number.span()
-    return at, at
-
-
 def _widen(text: str, start: int, end: int, budget: int) -> tuple[int, int]:
     """The quote with as much text on both sides as fits, without half words at the edges."""
     low, high = 0, min(max(start, len(text) - end), 3 * budget)  # a character costs a third of a token or more
@@ -95,7 +80,7 @@ def _widen(text: str, start: int, end: int, budget: int) -> tuple[int, int]:
         left += gap.end()
     if right < len(text) and not text[right].isspace() and (gap := re.search(r"\s\S*$", text[end:right])):
         right = end + gap.start()
-    return min(start, _number_across(text, left)[1]), max(end, _number_across(text, right)[0])
+    return min(start, number_across(text, left)[1]), max(end, number_across(text, right)[0])
 
 
 def _joined(windows: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:

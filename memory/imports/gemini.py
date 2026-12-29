@@ -94,6 +94,8 @@ def html_to_text(markup: str) -> str:
             parts.append("\n")
         elif tag in ("td", "th") and opens and not fresh_line:
             parts.append(" | ")
+        elif tag == "sup" and opens:
+            parts.append("^")  # 10<sup>6</sup> is not 106
         if tag == "pre":
             pre = opens
     lines = "\n".join(line.rstrip() for line in "".join(parts).split("\n"))

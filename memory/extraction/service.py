@@ -8,8 +8,8 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Sequence
 
 from memory.extraction.chunking import Chunk, chunk_records
-from memory.extraction.prompts import SYSTEM_PROMPT, user_prompt
-from memory.extraction.schema import json_schema, validate_document
+from memory.extraction.prompts import system_prompt, user_prompt
+from memory.extraction.schema import json_schema, tidy, validate_document
 from memory.extraction.spaces import Space, SpaceBook
 from memory.extraction.types import (
     ChunkOutcome,
@@ -21,13 +21,26 @@ from memory.extraction.types import (
     NormalizedRecord,
 )
 from memory.extraction.validation import build_candidates
-from memory.model import JsonModel
+from memory.model import JsonModel, ModelMisconfigured, ModelUnavailable
 from memory.settings import MemorySettings
 
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
 INVALID_OUTPUT = "invalid_output"
+
+
+async def pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+def failed_conversations(outcomes: Iterable[ChunkOutcome]) -> dict[str, str]:
+    """Each conversation that lost a piece, once. An outage counts more: that one is worth another try."""
+    failed: dict[str, str] = {}
+    for outcome in outcomes:
+        if outcome.error and failed.get(outcome.record_id) != UNAVAILABLE:
+            failed[outcome.record_id] = outcome.error
+    return failed
 
 
 class ExtractionService:
@@ -44,7 +57,10 @@ class ExtractionService:
         """One result per chunk, so a caller can save progress and stop between chunks.
 
         A failed chunk is reported in its result and does not stop the others. ``spaces`` are
-        the user's current spaces; without them the starter list is used.
+        the user's current spaces; without them the starter list is used. After ``outage_chunks``
+        outages in a row the rest is reported as unavailable without asking the model again.
+
+        Raises ``ModelMisconfigured`` at once: no chunk can work then.
         """
         async for outcome in self._run(records, policy, self._space_book(policy, spaces)):
             yield outcome
@@ -72,14 +88,27 @@ class ExtractionService:
             rejected_candidates=sum(len(outcome.rejected) for outcome in outcomes),
             new_spaces=book.new_spaces,
             diagnostics=tuple(diagnostics),
+            failed=failed_conversations(outcomes),
         )
 
     async def _run(self, records, policy: ExtractionPolicy, book: SpaceBook) -> AsyncIterator[ChunkOutcome]:
         # Before anything is sent. Private-only text never goes to an external model (ADR-017).
         if not policy.allow_external_extraction or policy.default_sensitivity == "private_only":
             raise ExtractionNotAllowed("The policy does not allow sending this text to an external model.")
+        outages = 0
         for chunk in chunk_records(records, policy.max_chunk_tokens or self._settings.max_chunk_tokens):
-            yield await self._extract_chunk(chunk, policy, book)
+            if outages >= self._settings.outage_chunks:
+                yield ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=UNAVAILABLE)
+                continue
+            outcome = await self._extract_chunk(chunk, policy, book)
+            outages = outages + 1 if outcome.error == UNAVAILABLE else 0
+            yield outcome
+
+    def _wait(self, exc: Exception, attempt: int) -> float:
+        """Seconds before the next try: what the provider asked for, else longer each time."""
+        asked = exc.retry_after if isinstance(exc, ModelUnavailable) else None
+        seconds = self._settings.retry_wait_ms / 1000 * 2 ** (attempt - 1) if asked is None else asked
+        return min(seconds, self._settings.retry_wait_max_ms / 1000)
 
     async def _extract_chunk(self, chunk: Chunk, policy: ExtractionPolicy, book: SpaceBook) -> ChunkOutcome:
         prompt = user_prompt(chunk, book.spaces)
@@ -88,15 +117,19 @@ class ExtractionService:
             try:
                 async with asyncio.timeout(self._settings.extract_timeout_s):
                     doc = await self._client.complete_json(
-                        system=SYSTEM_PROMPT, user=prompt, schema=json_schema(), timeout_s=self._settings.extract_timeout_s
+                        system=system_prompt(self._settings.max_candidates_per_chunk), user=prompt, schema=json_schema(), timeout_s=self._settings.extract_timeout_s
                     )
+            except ModelMisconfigured:
+                raise
             except ValueError as exc:
                 error, problems, cause = INVALID_OUTPUT, 1, type(exc).__name__
             except Exception as exc:  # noqa: BLE001 - one failed call must not end a whole import
                 error, problems, cause = UNAVAILABLE, 0, type(exc).__name__
+                if attempt < self._settings.extract_attempts:
+                    await pause(self._wait(exc, attempt))
             else:
                 found = validate_document(
-                    doc, chunk_id=chunk.chunk_id, max_candidates=self._settings.max_candidates_per_chunk
+                    tidy(doc), chunk_id=chunk.chunk_id, max_candidates=self._settings.max_candidates_per_chunk
                 )
                 if not found:
                     drafts, rejected = build_candidates(doc, chunk, policy, book)

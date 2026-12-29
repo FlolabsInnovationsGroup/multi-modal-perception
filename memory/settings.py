@@ -18,6 +18,9 @@ class MemorySettings:
     max_candidates_per_chunk: int = 50
     extract_attempts: int = 2
     extract_timeout_s: int = 60
+    retry_wait_ms: int = 1000
+    retry_wait_max_ms: int = 20000
+    outage_chunks: int = 3  # after so many in a row the rest is not tried
     max_new_spaces: int = 3
     rerank_top: int = 40
     rerank_text_tokens: int = 300
@@ -33,6 +36,7 @@ class MemorySettings:
     summary_tokens: int = 400
     summary_timeout_s: int = 60
     summary_input_tokens: int = 12000
+    summary_max_turns: int = 200
     document_chunk_tokens: int = 400
     # Capture from chat, and opening the originals behind a short memory.
     capture_min_chars: int = 20
