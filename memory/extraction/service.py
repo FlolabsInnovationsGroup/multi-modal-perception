@@ -6,7 +6,6 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Sequence
-from typing import Protocol
 
 from memory.extraction.chunking import Chunk, chunk_records
 from memory.extraction.prompts import SYSTEM_PROMPT, user_prompt
@@ -22,6 +21,7 @@ from memory.extraction.types import (
     NormalizedRecord,
 )
 from memory.extraction.validation import build_candidates
+from memory.model import JsonModel, ModelUnavailable
 from memory.settings import MemorySettings
 
 logger = logging.getLogger(__name__)
@@ -30,17 +30,8 @@ UNAVAILABLE = "unavailable"
 INVALID_OUTPUT = "invalid_output"
 
 
-class ExtractionModelClient(Protocol):
-    async def complete_json(self, *, system: str, user: str, schema: dict, timeout_s: int) -> dict:
-        """The model's JSON answer.
-
-        Raises ``ExtractionUnavailable`` when the model cannot be reached and ``ValueError``
-        when the answer is not JSON.
-        """
-
-
 class ExtractionService:
-    def __init__(self, client: ExtractionModelClient, settings: MemorySettings | None = None) -> None:
+    def __init__(self, client: JsonModel, settings: MemorySettings | None = None) -> None:
         self._client = client
         self._settings = settings or MemorySettings.from_env()
 
@@ -99,7 +90,7 @@ class ExtractionService:
                     doc = await self._client.complete_json(
                         system=SYSTEM_PROMPT, user=prompt, schema=json_schema(), timeout_s=self._settings.extract_timeout_s
                     )
-            except (ExtractionUnavailable, TimeoutError):
+            except (ModelUnavailable, TimeoutError):
                 error, problems = UNAVAILABLE, 0
             except ValueError:
                 error, problems = INVALID_OUTPUT, 1

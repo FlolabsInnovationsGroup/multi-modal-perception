@@ -15,6 +15,10 @@ class MemorySettings:
     extract_attempts: int = 2
     extract_timeout_s: int = 60
     max_new_spaces: int = 3
+    rerank_top: int = 40
+    rerank_text_tokens: int = 300
+    rerank_question_tokens: int = 500
+    rerank_timeout_ms: int = 2500
 
     def __post_init__(self) -> None:
         for field in fields(self):

@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from memory.extraction.types import NormalizedRecord
-from memory.tokens import count_tokens
+from memory.tokens import count_tokens, fitting_end
 
 ROLES = frozenset({"user", "assistant", "system", "tool"})
 RECORD_REF = "r1"  # one conversation per chunk
@@ -55,23 +55,11 @@ def render_segment(segment: Segment) -> str:
     )
 
 
-def _largest_end(text: str, start: int, budget: int) -> int:
-    """Furthest end so that ``text[start:end]`` fits. Always moves by at least one character."""
-    low, high = start + 1, min(len(text), start + 3 * budget)  # a token is at least a third of a byte
-    while low < high:
-        middle = (low + high + 1) // 2
-        if count_tokens(text[start:middle]) <= budget:
-            low = middle
-        else:
-            high = middle - 1
-    return low
-
-
 def split_text(text: str, budget: int) -> Iterator[tuple[int, int]]:
     """Positions of pieces that fit the budget: at paragraphs, else sentences, else spaces."""
     start = 0
     while start < len(text):
-        end = _largest_end(text, start, budget)
+        end = fitting_end(text, start, budget)
         if end < len(text):
             for pattern in _BREAKS:
                 cuts = [m.end() for m in pattern.finditer(text, start, end) if m.end() > start + (end - start) // 2]

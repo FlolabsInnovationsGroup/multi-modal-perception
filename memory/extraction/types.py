@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from memory.model import ModelUnavailable
+
 
 @dataclass(frozen=True)
 class NormalizedMessage:
@@ -91,7 +93,7 @@ class ExtractionError(Exception):
     """Messages never contain source text or model output."""
 
 
-class ExtractionUnavailable(ExtractionError):
+class ExtractionUnavailable(ExtractionError, ModelUnavailable):
     """The model could not be reached. Trying again later can work."""
 
 

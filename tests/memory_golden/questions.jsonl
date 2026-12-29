@@ -1,0 +1,35 @@
+{"id": "q001", "question": "What is FLB-2291?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-ticket"}], "kind": "exact"}
+{"id": "q002", "question": "heron-07", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-server"}], "kind": "exact"}
+{"id": "q003", "question": "E-4102", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "knowledge", "ref": "eng/errors.md#e4102"}], "kind": "exact"}
+{"id": "q004", "question": "INV-5530 status", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-invoice"}], "kind": "exact"}
+{"id": "q005", "question": "PineNet", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-3:77"}], "kind": "exact"}
+{"id": "q006", "question": "What does Bluebird refer to?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-1:40"}], "kind": "exact"}
+{"id": "q007", "question": "tahini amount", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-4:60"}], "kind": "exact"}
+{"id": "q008", "question": "Which programming language do I like?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-python"}], "kind": "meaning"}
+{"id": "q009", "question": "Can I go jogging this month?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-ankle"}], "kind": "meaning"}
+{"id": "q010", "question": "What instrument do I play?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-guitar"}], "kind": "meaning"}
+{"id": "q011", "question": "What should I avoid cooking for my sister?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-peanut"}], "kind": "meaning"}
+{"id": "q012", "question": "Suggest a dinner that suits my diet", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-vegetarian"}], "kind": "meaning"}
+{"id": "q013", "question": "When should I schedule deep work?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-morning"}], "kind": "meaning"}
+{"id": "q014", "question": "How do I reverse a bad deployment?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "knowledge", "ref": "eng/deploy.md#rollback"}], "kind": "meaning"}
+{"id": "q015", "question": "How much holiday do interns get?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "knowledge", "ref": "hr/leave.md#who"}], "kind": "meaning"}
+{"id": "q016", "question": "Who can take leave and how do I ask for it?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "knowledge", "ref": "hr/leave.md#who"}, {"index": "knowledge", "ref": "hr/leave.md#how"}], "kind": "multi-part"}
+{"id": "q017", "question": "When do we ship billing, and on which days can we deploy?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-billing"}, {"index": "knowledge", "ref": "eng/deploy.md#when"}], "kind": "multi-part"}
+{"id": "q018", "question": "What am I saving for and what is my rent now?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-laptop"}, {"index": "history", "ref": "chat-3:5"}], "kind": "multi-part"}
+{"id": "q019", "question": "Are pets allowed and how long is the notice period?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "lease.pdf#9"}, {"index": "documents", "ref": "lease.pdf#4"}], "kind": "multi-part"}
+{"id": "q020", "question": "When is homework due, and which language am I studying?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "memories", "ref": "m-physics"}, {"index": "memories", "ref": "m-spanish"}], "kind": "multi-part"}
+{"id": "q021", "question": "What are the core hours and how fast must on-call respond?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "knowledge", "ref": "hr/hours.md#core"}, {"index": "knowledge", "ref": "eng/oncall.md#pager"}], "kind": "multi-part"}
+{"id": "q022", "question": "When does my plane to Portugal leave?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-1:12"}], "kind": "old-turn"}
+{"id": "q023", "question": "Who is presenting the demo?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-2:31"}], "kind": "old-turn"}
+{"id": "q024", "question": "When is my next dental check?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-2:8"}], "kind": "old-turn"}
+{"id": "q025", "question": "Why did I send the jacket back?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-4:19"}], "kind": "old-turn"}
+{"id": "q026", "question": "How much is my rent now?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-3:5"}], "kind": "old-turn"}
+{"id": "q027", "question": "What did I rename the project to?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-1:40"}], "kind": "old-turn"}
+{"id": "q028", "question": "What is the internet network at the cabin?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "history", "ref": "chat-3:77"}], "kind": "old-turn"}
+{"id": "q029", "question": "How do I factory reset the device?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "manual.pdf#17"}], "kind": "file"}
+{"id": "q030", "question": "How long does the battery last?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "manual.pdf#21"}], "kind": "file"}
+{"id": "q031", "question": "How much did revenue grow?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "report.docx#2"}], "kind": "file"}
+{"id": "q032", "question": "What is the biggest risk in the report?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "report.docx#6"}], "kind": "file"}
+{"id": "q033", "question": "How many people were in the study?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "thesis.txt#3"}], "kind": "file"}
+{"id": "q034", "question": "What happens if I pay late?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "contract.pdf#7"}], "kind": "file"}
+{"id": "q035", "question": "Can I keep a dog in the flat?", "scope": {"reader": "main_chat", "user": "demo_1"}, "expected": [{"index": "documents", "ref": "lease.pdf#9"}], "kind": "file"}

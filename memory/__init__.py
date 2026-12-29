@@ -1,4 +1,4 @@
-"""Memory logic for FloBrain (seat M4): extraction now; ranking and history later.
+"""Memory logic for FloBrain (seat M4): extraction and ranking now; history later.
 
 Nothing here stores data or knows who the user is. Text comes in with a call and
 results go back; saving, permissions and review belong to the FloBrain backend.
