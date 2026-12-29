@@ -1,0 +1,15 @@
+[
+  {
+    "header": "Gemini-Apps",
+    "title": "Erfundenes Etikett: Ich spiele Bratsche in Köln",
+    "time": "2026-04-01T07:00:00+02:00",
+    "products": ["Gemini-Apps"],
+    "safeHtmlItem": [{"html": "<p>Wie schön!</p>"}]
+  },
+  {
+    "header": "Gemini-Apps",
+    "title": "Erfundene Funktion verwendet",
+    "time": "2026-04-01T06:00:00+02:00",
+    "products": ["Gemini-Apps"]
+  }
+]

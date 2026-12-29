@@ -1,0 +1,39 @@
+[
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted Plan a vegetarian dinner, I am allergic to walnuts",
+    "titleUrl": "https://gemini.google.com/app/0000invented0001",
+    "time": "2026-03-02T18:04:05.123Z",
+    "products": ["Gemini Apps"],
+    "activityControls": ["Gemini Apps Activity"],
+    "safeHtmlItem": [
+      {"html": "<h2>Dinner</h2><p>Try a <b>lentil</b> stew &amp; rice:</p><ul><li>lentils</li><li><p>rice</p></li></ul>"},
+      {"html": "<p>No walnuts.</p><script>steal('SECRET-SCRIPT')</script>"}
+    ]
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted My sister Rosalind moves to Turin in May",
+    "time": "2026-03-01T09:00:00Z",
+    "products": ["Gemini Apps"]
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted A prompt without a time",
+    "products": ["Gemini Apps"],
+    "safeHtmlItem": [{"html": "Noted."}]
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Used an invented Gemini feature",
+    "time": "2026-02-28T09:00:00Z",
+    "products": ["Gemini Apps"]
+  },
+  {
+    "header": "Search",
+    "title": "Searched for UNRELATED-SEARCH gemini star sign",
+    "titleUrl": "https://www.google.com/search?q=gemini",
+    "time": "2026-02-27T09:00:00Z",
+    "products": ["Search"]
+  }
+]
