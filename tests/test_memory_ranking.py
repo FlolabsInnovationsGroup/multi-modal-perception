@@ -85,7 +85,7 @@ class RerankTests(unittest.TestCase):
             "invalid_output": [
                 ValueError("not json"), None, [], {}, {"scores": None}, {"scores": good[:1]}, {"scores": good, "x": 1},
                 {"scores": [good[0], good[0]]}, {"scores": [good[0], {"ref": 3, "score": 1}]}, {"scores": [good[0], {"ref": True, "score": 1}]},
-                {"scores": [good[0], {"ref": 2, "score": 1.1}]}, {"scores": [good[0], {"ref": 2, "score": float("nan")}]},
+                {"scores": [good[0], {"ref": 2, "score": 1.1}]}, {"scores": [good[0], {"ref": 2, "score": 10**400}]}, {"scores": [good[0], {"ref": 2, "score": float("nan")}]},
                 {"scores": [good[0], {"ref": 2, "score": "1"}]}, {"scores": [good[0], {"ref": 2}]}, {"scores": [good[0], 5]},
             ],
         }

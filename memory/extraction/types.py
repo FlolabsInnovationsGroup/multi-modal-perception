@@ -74,6 +74,8 @@ class CandidateDraft:
 @dataclass(frozen=True)
 class ChunkOutcome:
     chunk_id: str
+    provider: str
+    record_id: str  # the conversation; known for a failed chunk too
     drafts: tuple[CandidateDraft, ...] = ()
     rejected: tuple[str, ...] = ()  # one reason code per dropped candidate
     error: str | None = None  # None | "unavailable" | "invalid_output"

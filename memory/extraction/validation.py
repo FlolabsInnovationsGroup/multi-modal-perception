@@ -75,11 +75,24 @@ def _verify(item: dict, chunk: Chunk) -> tuple[EvidenceDraft, str] | None:
     )
 
 
-def limit_claim_type(claim_type: str, roles: set[str], quotes: list[str]) -> str:
+_FILLER = frozenset("and are for have that the this user wants will with yes".split())
+
+
+def _topic_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"\w{3,}", text.casefold()) if word not in _FILLER}
+
+
+def _borrowed(value: str, quotes: list[str], assistant_text: str) -> bool:
+    """The user said "yes, let's do that", and what "that" is comes from the assistant."""
+    words = _topic_words(value)
+    return words.isdisjoint(_topic_words(" ".join(quotes))) and not words.isdisjoint(_topic_words(assistant_text))
+
+
+def limit_claim_type(claim_type: str, roles: set[str], quotes: list[str], value: str = "", assistant_text: str = "") -> str:
     """The strongest claim type the evidence allows."""
     if claim_type in ALWAYS_REVIEW:
         return claim_type
-    if "assistant" in roles:
+    if "assistant" in roles or _borrowed(value, quotes, assistant_text):
         return "assistant_suggested"
     if roles != {"user"} or any(_ADDRESSES_SYSTEM.search(quote) for quote in quotes):
         return "third_party"
@@ -91,6 +104,7 @@ def build_candidates(
 ) -> tuple[list[CandidateDraft], list[str]]:
     """``(drafts, reasons)`` for a document that passed ``validate_document``."""
     drafts, rejected = [], []
+    assistant_text = " ".join(segment.text for segment in chunk.segments if segment.role == "assistant")
     for item in doc["candidates"]:
         checked = [_verify(entry, chunk) for entry in item["evidence"]]
         if not checked:
@@ -101,7 +115,11 @@ def build_candidates(
             continue
         evidence = tuple(dict.fromkeys(entry for entry, _ in checked))
         claim_type = limit_claim_type(
-            item["claim_type"], {role for _, role in checked}, [entry.quote for entry in evidence]
+            item["claim_type"],
+            {role for _, role in checked},
+            [entry.quote for entry in evidence],
+            item["value"],
+            assistant_text,
         )
         space, space_is_new = spaces.resolve(item.get("space"))
         review = policy.require_review or claim_type in ALWAYS_REVIEW or space_is_new

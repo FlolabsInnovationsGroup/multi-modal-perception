@@ -109,6 +109,14 @@ class ClaimTypeTests(unittest.TestCase):
                 draft = run(answering(candidate("Use Rust", message_id="m2", claim_type=claimed)), [rec], NO_FORCED_REVIEW).drafts[0]
                 self.assertEqual((draft.claim_type, draft.requires_review), ("assistant_suggested", True))
 
+    def test_agreeing_does_not_make_the_assistants_idea_the_users_statement(self):
+        rec = record(("assistant", "You should move to Berlin."), ("user", "Yes, let's do that then. I like rivers."))
+        for value, quote, expected in (("move to Berlin", "Yes, let's do that then", "assistant_suggested"),
+                                       ("likes rivers", "I like rivers", "explicit"), ("hiking", "I like rivers", "explicit")):
+            with self.subTest(value):
+                draft = run(answering(candidate(quote, message_id="m2", value=value)), [rec], NO_FORCED_REVIEW).drafts[0]
+                self.assertEqual((draft.claim_type, draft.requires_review), (expected, expected != "explicit"))
+
     def test_mixed_evidence_counts_as_the_assistants(self):
         rec = record(("user", "yes do it"), ("assistant", "Use Rust."))
         evidence = candidate("yes do it")["evidence"] + candidate("Use Rust", message_id="m2")["evidence"]
@@ -166,7 +174,7 @@ class InvalidOutputTests(unittest.TestCase):
     def test_the_schema_check(self):
         self.assertEqual(self.errors(), [])
         bad = {
-            "kind": ["secret", ["fact"], None], "claim_type": ["certain", {}], "confidence": [-0.1, 1.1, True, "1", float("nan"), None],
+            "kind": ["secret", ["fact"], None], "claim_type": ["certain", {}], "confidence": [-0.1, 1.1, True, "1", float("nan"), None, 10**400],
             "subject": ["", "  ", "x" * 256, 5, "a\x00b"], "value": ["", "x" * 4001], "language": ["", "x" * 9, None],
             "tags": ["a", [1], [""]], "evidence": [None, {}, ["x"], [{"quote": "a"}]],
         }
@@ -212,6 +220,22 @@ class FailureTests(unittest.TestCase):
         outcome = run(FakeExtractionClient(respond), self.RECORDS)
         self.assertEqual((len(outcome.drafts), outcome.chunks_total, outcome.chunks_failed), (1, 2, 1))
         self.assertIn("unavailable", outcome.diagnostics[0])
+
+    def test_an_unexpected_error_fails_one_chunk_only(self):
+        def respond(user):
+            return RuntimeError("SEEDED") if "jazz" in user else document(user, candidate("I like tea"))
+
+        with self.assertLogs("memory", "WARNING") as logs:
+            outcome = run(FakeExtractionClient(respond), self.RECORDS)
+        self.assertEqual((len(outcome.drafts), outcome.chunks_failed), (1, 1))
+        self.assertNotIn("SEEDED", " ".join(logs.output))
+
+    def test_a_failed_chunk_names_its_conversation(self):
+        async def outcomes():
+            service = ExtractionService(FakeExtractionClient(lambda user: ExtractionUnavailable("x")), MemorySettings())
+            return [outcome async for outcome in service.extract_chunks(self.RECORDS, POLICY)]
+
+        self.assertEqual([(o.provider, o.record_id) for o in asyncio.run(outcomes())], [("chatgpt", "a"), ("chatgpt", "b")])
 
     def test_second_attempt_can_succeed(self):
         answers = iter([ValueError("not json")])

@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -72,7 +71,7 @@ def _read_scores(doc: object, count: int) -> list[float]:
         ref, score = entry["ref"], entry["score"]
         if type(ref) is not int or not 1 <= ref <= count or ref in scores:
             raise ValueError("unknown or repeated item")
-        if type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 1:
+        if type(score) not in (int, float) or not 0 <= score <= 1:
             raise ValueError("score outside 0 to 1")
         scores[ref] = float(score)
     return [scores[ref] for ref in range(1, count + 1)]

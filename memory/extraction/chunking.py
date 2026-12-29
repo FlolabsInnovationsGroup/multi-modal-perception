@@ -78,8 +78,8 @@ def _chunk(record: NormalizedRecord, segments: list[Segment]) -> Chunk:
     return Chunk(digest.hexdigest()[:16], record.record_id, record.provider, tuple(segments))
 
 
-def chunk_records(records: Sequence[NormalizedRecord], max_tokens: int) -> list[Chunk]:
-    chunks = []
+def chunk_records(records: Sequence[NormalizedRecord], max_tokens: int) -> Iterator[Chunk]:
+    """One chunk at a time, so a large import does not hold up other requests before it starts."""
     for record in records:
         current: list[Segment] = []
         used = 0
@@ -92,10 +92,9 @@ def chunk_records(records: Sequence[NormalizedRecord], max_tokens: int) -> list[
                     continue
                 cost = frame + count_tokens(piece)
                 if current and used + cost > max_tokens:
-                    chunks.append(_chunk(record, current))
+                    yield _chunk(record, current)
                     current, used = [], 0
                 current.append(Segment(f"m{len(current) + 1}", message.message_id, role, piece, start))
                 used += cost
         if current:
-            chunks.append(_chunk(record, current))
-    return chunks
+            yield _chunk(record, current)

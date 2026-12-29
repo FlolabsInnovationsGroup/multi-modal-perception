@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 SCHEMA_VERSION = "1.0"
 KINDS = ("preference", "decision", "goal", "project", "fact", "relationship", "constraint", "skill", "activity", "other")
 CLAIM_TYPES = ("explicit", "inferred", "assistant_suggested", "third_party", "hypothetical", "imported_summary")
@@ -86,7 +84,7 @@ def _check_candidate(item: object, where: str) -> list[str]:
         errors.append(f"{where}.language: must be 1 to {MAX_LANGUAGE_LENGTH} characters")
     if "confidence" in item:
         value = item["confidence"]
-        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+        if type(value) not in (int, float) or not 0 <= value <= 1:
             errors.append(f"{where}.confidence: must be 0 to 1")
     tags = item.get("tags", [])
     if not isinstance(tags, list) or not all(_is_text(tag, 255) for tag in tags):

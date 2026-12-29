@@ -21,7 +21,7 @@ from memory.extraction.types import (
     NormalizedRecord,
 )
 from memory.extraction.validation import build_candidates
-from memory.model import JsonModel, ModelUnavailable
+from memory.model import JsonModel
 from memory.settings import MemorySettings
 
 logger = logging.getLogger(__name__)
@@ -90,17 +90,20 @@ class ExtractionService:
                     doc = await self._client.complete_json(
                         system=SYSTEM_PROMPT, user=prompt, schema=json_schema(), timeout_s=self._settings.extract_timeout_s
                     )
-            except (ModelUnavailable, TimeoutError):
-                error, problems = UNAVAILABLE, 0
-            except ValueError:
-                error, problems = INVALID_OUTPUT, 1
+            except ValueError as exc:
+                error, problems, cause = INVALID_OUTPUT, 1, type(exc).__name__
+            except Exception as exc:  # noqa: BLE001 - one failed call must not end a whole import
+                error, problems, cause = UNAVAILABLE, 0, type(exc).__name__
             else:
                 found = validate_document(
                     doc, chunk_id=chunk.chunk_id, max_candidates=self._settings.max_candidates_per_chunk
                 )
                 if not found:
                     drafts, rejected = build_candidates(doc, chunk, policy, book)
-                    return ChunkOutcome(chunk.chunk_id, tuple(drafts), tuple(rejected))
-                error, problems = INVALID_OUTPUT, len(found)
-            logger.warning("Extraction chunk %s attempt %d: %s, %d problem(s)", chunk.chunk_id, attempt, error, problems)
-        return ChunkOutcome(chunk.chunk_id, error=error)
+                    return ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, tuple(drafts), tuple(rejected))
+                error, problems, cause = INVALID_OUTPUT, len(found), "schema"
+            # The type only: a message could repeat the text.
+            logger.warning(
+                "Extraction chunk %s attempt %d: %s (%s), %d problem(s)", chunk.chunk_id, attempt, error, cause, problems
+            )
+        return ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=error)
