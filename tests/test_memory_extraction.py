@@ -13,6 +13,7 @@ import unittest
 from dataclasses import fields
 from unittest import mock
 
+from memory.extraction.attribution import is_borrowed
 from memory.extraction.chunking import chunk_records, split_text
 from memory.extraction.quality import evaluate
 from memory.extraction.schema import validate_document
@@ -548,6 +549,12 @@ class FinalReviewTests(unittest.TestCase):
         ):
             with self.subTest(quote):
                 self.assertEqual(self.claim(before, quote, value).claim_type, "explicit")
+
+    def test_long_text_without_sentences_is_quick(self):
+        start = time.monotonic()
+        for text in ("word " * 40_000, "?" * 100_000, "a? " * 40_000):
+            self.assertFalse(is_borrowed("green tea", ["yes, green tea"], text))
+        self.assertLess(time.monotonic() - start, 1.5)
 
     def test_more_ways_to_agree(self):
         idea, value = "I suggest PostgreSQL as the database for the shop.", "Uses PostgreSQL as the database for the shop"

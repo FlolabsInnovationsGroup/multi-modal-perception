@@ -33,7 +33,8 @@ _AGREES = re.compile(
     r"|^\W*(好的|就这样|可以|同意|没问题|はい|いいですね|네|좋아요|हाँ|हां|ठीक है|نعم|حسنا|جی|ٹھیک ہے)(?=\s|[^\w\s]|$)",
     re.IGNORECASE,
 )
-_QUESTION = re.compile(r"[^.!?。！？\n]*[?？؟]")
+# Matching starts only where a sentence starts, so the time stays linear for any text.
+_QUESTION = re.compile(r"(?<![^.!?。！？؟\n])[^.!?。！？؟\n]*+[?？؟]")
 _FILLER = frozenset(
     """a an and are as at be by do does for from has have he her his i in is it its let lets like me my of on or our
     she so that the their them they this to us user users want wants was we were will with would you your
