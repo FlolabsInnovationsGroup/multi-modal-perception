@@ -10,6 +10,10 @@ from dataclasses import dataclass, fields
 class MemorySettings:
     """Field ``x_y`` is read from the environment variable ``MEMORY_X_Y``."""
 
+    # One request to the routes. A paste of 200,000 characters is about 45 chunks.
+    max_request_kb: int = 1024
+    max_request_chunks: int = 50
+    max_output_tokens: int = 8000
     max_chunk_tokens: int = 1500
     max_candidates_per_chunk: int = 50
     extract_attempts: int = 2

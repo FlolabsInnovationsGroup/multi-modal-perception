@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 # (OPENAI_MODEL, OPENAI_MAX_TOKENS, ...) when it is imported.
 load_dotenv()
 
-from api import health, openAI, process, provider_routes, speech  # noqa: E402
+from api import health, memory_routes, openAI, process, provider_routes, speech  # noqa: E402
 from api.service_auth import ServiceKeyMiddleware  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -33,6 +33,7 @@ app.include_router(health.router, tags=["System"])
 app.include_router(process.router, tags=["Perception"])
 app.include_router(openAI.router, tags=["OpenAI"])
 app.include_router(speech.router, tags=["Speech"])
+app.include_router(memory_routes.router, tags=["Memory"])
 # Credentialed routes (T5, T5.7): /provider/invoke, /provider/transcribe, /provider/validate.
 # Each request needs the backend's signed token; without live settings they answer 503 and
 # never use a key.

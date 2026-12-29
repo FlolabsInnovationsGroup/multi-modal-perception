@@ -1,4 +1,4 @@
-"""The one way this package talks to an AI model. The real client comes later."""
+"""The one way this package talks to an AI model. The real one is in ``openai_model.py``."""
 
 from __future__ import annotations
 

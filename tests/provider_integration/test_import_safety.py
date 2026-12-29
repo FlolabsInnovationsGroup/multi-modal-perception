@@ -117,7 +117,7 @@ class ImportSafetyTests(unittest.TestCase):
         main = ast.parse((REPO_ROOT / "main.py").read_text(encoding="utf-8"))
         included = sorted(ast.unparse(node.args[0]) for node in ast.walk(main)
                           if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "include_router")
-        self.assertEqual(included, ["health.router", "openAI.router", "process.router", "provider_routes.router",
+        self.assertEqual(included, ["health.router", "memory_routes.router", "openAI.router", "process.router", "provider_routes.router",
                                     "speech.router"])
         routes = set()  # T5.7: a set of (method, path, file), so two files sharing a path both show
         for path in sorted((REPO_ROOT / "api").glob("*.py")):

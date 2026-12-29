@@ -722,3 +722,11 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decided by the lead (2026-12-25):** `/process` and `/openAI` return `total_tokens` next to `result`, `model` and `file_type`. The field was built in September and lost in a merge (6a45011), so FloBrain would have recorded 0 tokens for every chat.
 
 - **Correction:** the B6 check above says `main` returned `total_tokens`. The service counted it, but the reply never contained it.
+
+## Chat failures are errors, and the memory routes — 2026-12-29
+
+**Approved by Ahsan (2026-12-29), on branch `M4_ASH`; the service owner has not reviewed it yet.**
+
+- **Chat failures:** `/process` and `/openAI` answer 504 on a timeout, 503 when OpenAI cannot be reached or limits the rate, and 502 otherwise, with a fixed sentence. This replaces the 200 answer that repeated the whole prompt, which was kept on 2026-12-20 until FloBrain could take it. FloBrain `main` (`d024335c`) turns every error status into its own error in `brain/llm/multimodal_adapter.py`. Other callers of these routes are not known here: the owner should confirm there are none before this is released.
+- **Memory routes:** six routes under `/memory/`, behind the service key, using the company OpenAI key. Nothing is stored. See `docs/memory/README.md`.
+- **Open:** one real call to confirm the model accepts the strict JSON schemas; the quality of real answers.

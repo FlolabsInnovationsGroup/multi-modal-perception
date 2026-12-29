@@ -2,5 +2,5 @@
 
 Nothing here stores data or knows who the user is. Text comes in with a call and
 results go back; saving, permissions and review belong to the FloBrain backend.
-No route imports this package yet.
+The routes are in ``api/memory_routes.py``.
 """

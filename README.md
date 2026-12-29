@@ -20,20 +20,21 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 
 | Component | Current behavior |
 | --- | --- |
-| `main.py` | FastAPI setup; mounts health/process/OpenAI/speech/provider routers |
+| `main.py` | FastAPI setup; mounts health/process/OpenAI/speech/memory/provider routers |
 | `api/health.py` | Health route |
 | `api/process.py`, `api/openAI.py` | Multipart text/audio processing; protected only by the short-term `MULTIMODAL_API_KEY` check below |
 | `api/speech.py` | Speech routes `POST /transcribe` (raw audio to text) and `POST /synthesize` (text to WAV); use the process-global `OPENAI_API_KEY`; protected by the short-term key check |
+| `api/memory_routes.py`, `memory/` | Memory routes `POST /memory/...`: extraction, imports, capture, ranking, summaries, chat history. Stores nothing; protected by the short-term key check. See the [memory guide](docs/memory/README.md) |
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
-| `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache, echo on generation failure |
+| `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache; a failed answer is an error (502, 503 or 504) and never repeats the input |
 | `schemas.py` | Response requires `result`, `model`, `file_type`, and `total_tokens` |
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
 | `docs/` | Current feature requirements, contracts, plan, tests, review record, and historical references |
 
 Both processing routes accept optional `text_input` and `audio_file`; at least one non-empty input is required. Audio is transcribed before generation. Returned `file_type` is text or audio for these routes; schema enumeration also includes image/video but these routes do not thereby implement those inputs.
 
-Known risks: shared credential-bearing client, cross-request content cache, raw exception logging, unbounded audio read, and successful-looking input echo on provider failure. These must not become the new credential path. No production-ready BYOK or backend-auth integration is claimed.
+Known risks: shared credential-bearing client, cross-request content cache, raw exception logging, and unbounded audio read. These must not become the new credential path. No production-ready BYOK or backend-auth integration is claimed.
 
 ## Service authentication (short-term guard)
 

@@ -1,0 +1,61 @@
+"""The real model behind ``JsonModel``: OpenAI Chat Completions with a strict JSON schema."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from openai import AsyncOpenAI, BadRequestError, OpenAIError, UnprocessableEntityError
+
+from memory.model import ModelUnavailable
+
+logger = logging.getLogger(__name__)
+
+
+class OpenAIJsonModel:
+    """Make one per request: ``total_tokens`` then holds what the request cost.
+
+    No cache, no retry and no other model. Errors never contain the prompt, the answer or the
+    provider's message.
+    """
+
+    def __init__(self, client: AsyncOpenAI, model: str, *, max_output_tokens: int, reasoning_effort: str = "") -> None:
+        self._client = client
+        self._model = model
+        self._options = {"max_completion_tokens": max_output_tokens, "temperature": 0, "store": False}
+        if reasoning_effort:  # left out for models that do not accept it
+            self._options["reasoning_effort"] = reasoning_effort
+        self.total_tokens = 0
+
+    async def complete_json(self, *, system: str, user: str, schema: dict, timeout_s: float) -> dict:
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": "system", "content": _sendable(system)}, {"role": "user", "content": _sendable(user)}],
+                response_format={"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}},
+                timeout=timeout_s,
+                **self._options,
+            )
+        except (BadRequestError, UnprocessableEntityError):
+            raise ValueError("the model refused the request") from None
+        except OpenAIError as exc:
+            raise ModelUnavailable(type(exc).__name__) from None
+        used = response.usage.total_tokens if response.usage else 0
+        self.total_tokens += used
+        logger.info("Memory model call: %s, %d tokens", self._model, used)
+
+        choice = response.choices[0] if response.choices else None
+        # "length" is an answer that was cut off: it must fail, even if it happens to be valid JSON.
+        if choice is None or choice.finish_reason != "stop" or not choice.message.content:
+            raise ValueError("the answer is incomplete")
+        try:
+            answer = json.loads(choice.message.content)
+            json.dumps(answer, ensure_ascii=False).encode("utf-8")  # half an emoji could not be sent back or stored
+            return answer
+        except (ValueError, RecursionError):
+            raise ValueError("the answer is not JSON") from None
+
+
+def _sendable(text: str) -> str:
+    """Half of an emoji cannot be sent; it becomes a question mark of the same length."""
+    return text.encode("utf-8", "replace").decode("utf-8")

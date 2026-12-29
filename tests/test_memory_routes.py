@@ -1,0 +1,290 @@
+"""The memory routes and the OpenAI client behind them, offline with a fake OpenAI client.
+
+Run from the repository root:
+    python -m unittest discover -s tests -p "test_memory_routes.py"
+"""
+
+import json
+import os
+import re
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import httpx
+import openai
+
+import main
+from api import memory_routes
+from memory.extraction.schema import json_schema
+from memory.history.summary import SCHEMA as SUMMARY_SCHEMA
+from memory.model import ModelUnavailable
+from memory.openai_model import OpenAIJsonModel
+from memory.ranking.rerank import SCHEMA as RANK_SCHEMA
+from tests.memory_fakes import candidate, document
+
+KEY = "test-service-key-redacted-0123456789abcdef"
+POLICY = {"allow_external_extraction": True}
+REQUEST = httpx.Request("POST", "https://provider.test")
+
+
+def status_error(kind, status):
+    return kind("SECRET provider text", response=httpx.Response(status, request=REQUEST), body=None)
+
+
+class FakeOpenAI:
+    """Answers with ``respond(user_prompt)``: a dict, raw text, or an exception to raise."""
+
+    def __init__(self, respond, finish_reason="stop"):
+        self.calls, self.respond, self.finish_reason = [], respond, finish_reason
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **kwargs):
+        self.calls.append(kwargs)
+        answer = self.respond(kwargs["messages"][1]["content"])
+        if isinstance(answer, Exception):
+            raise answer
+        content = answer if isinstance(answer, str) or answer is None else json.dumps(answer)
+        choice = SimpleNamespace(finish_reason=self.finish_reason, message=SimpleNamespace(content=content))
+        return SimpleNamespace(choices=[choice], usage=SimpleNamespace(total_tokens=11))
+
+
+def quoting(*quotes, **changes):
+    return FakeOpenAI(lambda user: document(user, *(candidate(quote, **changes) for quote in quotes if quote in user)))
+
+
+def message(text, role="user", message_id="m-1"):
+    return {"message_id": message_id, "role": role, "text": text}
+
+
+def conversation(*messages, record_id="c-1", provider="chatgpt"):
+    return {"record_id": record_id, "provider": provider, "messages": list(messages)}
+
+
+def extract_body(text="I like tea", **changes):
+    return {"records": [conversation(message(text))], "policy": POLICY, **changes}
+
+
+class RouteTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"MULTIMODAL_API_KEY": KEY, "OPENAI_API_KEY": "test-provider-key-redacted"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def post(self, path, body, fake=None, key=KEY):
+        content = body if isinstance(body, (str, bytes)) else json.dumps(body)
+        transport = httpx.ASGITransport(app=main.app)
+        with mock.patch.object(memory_routes, "_client", return_value=fake):
+            async with httpx.AsyncClient(transport=transport, base_url="http://service.test") as client:
+                return await client.post(f"/memory/{path}", content=content, headers={"Authorization": f"Bearer {key}"})
+
+    def assert_error(self, response, status, code, retryable=False):
+        body = response.json()
+        self.assertEqual((response.status_code, body["code"], body["retryable"]), (status, code, retryable), body)
+        self.assertEqual(body.keys(), {"detail", "code", "retryable"})
+        self.assertNotIn("SECRET", response.text)
+
+
+class WorkingTests(RouteTests):
+    async def test_extract(self):
+        fake = quoting("I like tea", space="Drinks")
+        body = extract_body(spaces=[{"key": "work"}])
+        response = await self.post("extract", body, fake)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        draft = result["drafts"][0]
+        self.assertEqual((draft["claim_type"], draft["space"], draft["space_is_new"], draft["requires_review"]),
+                         ("explicit", "drinks", True, True))
+        self.assertEqual(draft["evidence"][0], {
+            "record_id": "c-1", "message_id": "m-1", "span_start": 0, "span_end": 10, "quote": "I like tea",
+            "provider": "chatgpt", "conversation_id": "c-1"})
+        self.assertEqual((result["new_spaces"], result["chunks_failed"], result["total_tokens"]), (["drinks"], 0, 11))
+        self.assertNotIn("academics", fake.calls[0]["messages"][1]["content"])
+
+    async def test_import_holds_back_secrets_and_health(self):
+        fake = quoting("I like tea")
+        records = [conversation(message("I like tea"), message("my password is hunter2-blue", message_id="m-2"),
+                                message("I was diagnosed with asthma", message_id="m-3")),
+                   conversation(message("I like jazz"), record_id="c-2")]
+        response = await self.post("import", {"records": records, "policy": POLICY, "excluded": ["c-2"]}, fake)
+        self.assertEqual(response.status_code, 200, response.text)
+        sent = fake.calls[0]["messages"][1]["content"]
+        for text in ("hunter2", "asthma", "jazz"):
+            self.assertNotIn(text, sent)
+        result = response.json()
+        self.assertEqual((len(result["drafts"]), result["failed"], result["summary"]["withheld_by_category"]),
+                         (1, [], {"password": 1, "health": 1}))
+
+    async def test_import_reports_a_failed_conversation_and_keeps_the_rest(self):
+        fake = FakeOpenAI(lambda user: openai.APIConnectionError(request=REQUEST) if "jazz" in user
+                          else document(user, candidate("I like tea")))
+        records = [conversation(message("I like tea")), conversation(message("I like jazz"), record_id="c-2")]
+        response = await self.post("import", {"records": records, "policy": POLICY}, fake)
+        self.assertEqual((response.status_code, len(response.json()["drafts"]), response.json()["failed"]),
+                         (200, 1, [{"conversation_id": "c-2", "error": "unavailable"}]))
+
+    async def test_capture_on_and_off(self):
+        text = "I moved to Lisbon in March"
+        body = {"chat_id": "7", "message": message(text), "context": [message("Where are you?", "assistant", "m-0")],
+                "switch": {"enabled": True}, "policy": POLICY}
+        fake = quoting(text, message_id="m2")
+        result = (await self.post("capture", body, fake)).json()
+        self.assertEqual((len(result["candidates"]), result["candidates"][0]["requires_review"], result["import_method"]),
+                         (1, True, "native_capture"))
+        fake = quoting(text)
+        result = (await self.post("capture", {**body, "switch": {"enabled": False}}, fake)).json()
+        self.assertEqual((result["skipped"], result["candidates"], fake.calls), ("capture_off", [], []))
+
+    async def test_rank_and_its_fallback(self):
+        items = [{"key": k, "text": f"text {k}", "may_leave": k != "private"} for k in ("a", "private", "b")]
+        body = {"question": "Which?", "items": items}
+        fake = FakeOpenAI(lambda user: {"scores": [{"ref": 1, "score": 0.1}, {"ref": 2, "score": 0.9}]})
+        result = (await self.post("rank", body, fake)).json()
+        self.assertEqual((result["keys"], result["fallback"]), (["b", "private", "a"], None))
+        self.assertNotIn("private", fake.calls[0]["messages"][1]["content"])
+        down = await self.post("rank", body, FakeOpenAI(lambda user: openai.APIConnectionError(request=REQUEST)))
+        self.assertEqual((down.status_code, down.json()["keys"], down.json()["fallback"]), (200, ["a", "private", "b"], "unavailable"))
+
+    async def test_summarise(self):
+        turns = [{"turn_id": "1", "role": "user", "text": "Let us meet on 5 May"}, {"turn_id": "2", "role": "assistant", "text": "Fine"}]
+        body = {"turns": turns, "may_leave": True}
+        result = (await self.post("summarise", body, FakeOpenAI(lambda user: {"summary": "They meet on 5 May."}))).json()
+        self.assertEqual((result["turn_ids"], result["text"]), (["1", "2"], "They meet on 5 May."))
+        self.assert_error(await self.post("summarise", body, FakeOpenAI(lambda user: {"summary": "They meet on 6 May."})), 502, "invalid_output")
+
+    async def test_history_needs_no_model(self):
+        turns = [{"turn_id": str(i), "role": "user" if i % 2 else "assistant", "text": f"turn {i} " + "word " * 40} for i in range(100)]
+        body = {"question": "Where?", "ceiling": 1500, "chat_kind": "brain", "turns": turns,
+                "summaries": [{"turn_ids": ["0", "1"], "text": "The start."}],
+                "recalled": [{"turn_id": "12", "role": "user", "text": "The key is under the pot"}],
+                "documents": [{"chunk_id": "d", "file_name": "plan.pdf", "text": "Chapter one"}]}
+        response = await self.post("history", body, None)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertLessEqual(result["tokens"], 1500)
+        self.assertEqual(result["recent_turn_ids"][-1], "99")
+        for text in ("The start.", "under the pot", "Chapter one", "plan.pdf"):
+            self.assertIn(text, result["messages"][0]["content"])
+        self.assertTrue(result["messages"][-1]["content"].startswith("turn 99 "))
+
+
+class ErrorTests(RouteTests):
+    async def test_every_route_needs_the_service_key(self):
+        for path in ("extract", "import", "capture", "rank", "summarise", "history"):
+            with self.subTest(path):
+                self.assertEqual((await self.post(path, {}, key="wrong")).status_code, 401)
+                self.assert_error(await self.post(path, {}), 422, "invalid_request")
+
+    async def test_failures_say_whether_to_try_again(self):
+        cases = [
+            (openai.APITimeoutError(REQUEST), 503, "model_unavailable", True),
+            (status_error(openai.RateLimitError, 429), 503, "model_unavailable", True),
+            (status_error(openai.InternalServerError, 500), 503, "model_unavailable", True),
+            (status_error(openai.BadRequestError, 400), 502, "invalid_output", False),
+            ("SECRET not json", 502, "invalid_output", False),
+            ({"SECRET": 1}, 502, "invalid_output", False),
+            (None, 502, "invalid_output", False),
+        ]
+        for answer, status, code, retryable in cases:
+            for path in ("extract", "import"):
+                with self.subTest(path=path, answer=repr(answer)[:40]), self.assertLogs("memory", "WARNING") as logs:
+                    response = await self.post(path, extract_body("SECRET source"), FakeOpenAI(lambda user, a=answer: a))
+                    self.assert_error(response, status, code, retryable)
+                    self.assertNotIn("SECRET", " ".join(logs.output))
+
+    async def test_an_answer_that_was_cut_off_is_not_used(self):
+        for reason in ("length", "content_filter"):
+            fake = FakeOpenAI(lambda user: document(user, candidate("I like tea")), finish_reason=reason)
+            self.assert_error(await self.post("extract", extract_body(), fake), 502, "invalid_output")
+
+    async def test_half_an_emoji_in_an_answer_is_refused(self):
+        fake = FakeOpenAI(lambda user: json.dumps(document(user, candidate("I like tea", value="\ud83d"))))
+        self.assert_error(await self.post("extract", extract_body(), fake), 502, "invalid_output")
+
+    async def test_forbidden_text_is_never_sent(self):
+        fake = quoting("I like tea")
+        for path, body in (("extract", extract_body(policy={"allow_external_extraction": False})),
+                           ("import", extract_body(policy={**POLICY, "default_sensitivity": "private_only"})),
+                           ("summarise", {"turns": [{"turn_id": "1", "role": "user", "text": "x"}], "may_leave": False})):
+            with self.subTest(path):
+                self.assert_error(await self.post(path, body, fake), 403, "not_allowed")
+        self.assertEqual(fake.calls, [])
+
+    async def test_bad_requests_are_refused_without_repeating_them(self):
+        twice = [conversation(message("a")), conversation(message("b"))]
+        cases = [
+            ("extract", "{SECRET"), ("extract", "[" * 100_000), ("extract", b"\xff\xfe"), ("extract", extract_body(SECRET=1)),
+            ("extract", extract_body(records=twice)), ("extract", extract_body(spaces=[{"key": "!!!"}])),
+            ("extract", extract_body(policy={"allow_external_extraction": "false"})), ("extract", extract_body(policy={})),
+            ("extract", {**extract_body(), "records": [conversation(message("a", role="SECRET"))]}),
+            ("rank", {"question": "?", "items": [{"key": "a", "text": "SECRET"}]}),
+            ("summarise", {"turns": [], "may_leave": True}),
+            ("history", {"question": "?", "ceiling": 9, "chat_kind": "SECRET", "turns": []}),
+        ]
+        for path, body in cases:
+            with self.subTest(path=path, body=str(body)[:60]):
+                self.assert_error(await self.post(path, body, quoting()), 422, "invalid_request")
+
+    async def test_too_large(self):
+        fake = quoting()
+        with mock.patch.dict(os.environ, {"MEMORY_MAX_REQUEST_KB": "1"}):
+            self.assert_error(await self.post("extract", extract_body("x" * 2000), fake), 413, "too_large")
+        with mock.patch.dict(os.environ, {"MEMORY_MAX_REQUEST_CHUNKS": "2"}):
+            for path in ("extract", "import"):
+                self.assert_error(await self.post(path, extract_body("word " * 6000), fake), 413, "too_large")
+        self.assertEqual(fake.calls, [])
+
+    async def test_a_paste_of_the_largest_size_fits(self):
+        response = await self.post("extract", extract_body("word " * 40_000), quoting())
+        self.assertEqual(response.status_code, 200, response.text[:200])
+
+    async def test_without_an_openai_key(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["OPENAI_API_KEY"]
+            self.assert_error(await self.post("extract", extract_body()), 503, "not_configured")
+
+
+class ModelCallTests(RouteTests):
+    async def test_the_request_to_openai(self):
+        fake = quoting()
+        await self.post("extract", extract_body(), fake)
+        call = fake.calls[0]
+        self.assertEqual((call["model"], call["store"], call["max_completion_tokens"], call["temperature"]),
+                         (memory_routes.DEFAULT_MODEL, False, 8000, 0))
+        self.assertEqual((call["reasoning_effort"], call["timeout"]), (memory_routes.REASONING_EFFORT, 60))
+        wanted = call["response_format"]["json_schema"]
+        self.assertEqual((call["response_format"]["type"], wanted["strict"], wanted["schema"]), ("json_schema", True, json_schema()))
+
+    def test_schemas_keep_openais_strict_rules(self):
+        """Every object lists all its properties as required and allows no others; the name is plain."""
+        def check(node):
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    self.assertIs(node["additionalProperties"], False)
+                    self.assertEqual(sorted(node["required"]), sorted(node["properties"]))
+                for child in node.values():
+                    check(child)
+        for schema in (json_schema(), SUMMARY_SCHEMA, RANK_SCHEMA):
+            check(schema)
+
+    async def test_an_outage_is_reported_without_the_providers_text(self):
+        for error in (status_error(openai.InternalServerError, 500), openai.APIConnectionError(message="SECRET", request=REQUEST)):
+            model = OpenAIJsonModel(FakeOpenAI(lambda user, e=error: e), "m", max_output_tokens=10)
+            with self.assertRaises(ModelUnavailable) as caught:
+                await model.complete_json(system="s", user="u", schema={}, timeout_s=1)
+            self.assertNotIn("SECRET", str(caught.exception))
+            self.assertIsNone(caught.exception.__cause__)
+
+    def test_the_real_client_does_not_retry_by_itself(self):
+        memory_routes._client.cache_clear()
+        self.addCleanup(memory_routes._client.cache_clear)
+        self.assertEqual(memory_routes._client().max_retries, 0)
+
+    def test_the_guide_names_every_route(self):
+        guide = open("docs/memory/README.md", encoding="utf-8").read()
+        paths = {route.path for route in memory_routes.router.routes}
+        self.assertEqual(paths, set(re.findall(r"### `POST (/memory/\w+)`", guide)))
+
+
+if __name__ == "__main__":
+    unittest.main()
