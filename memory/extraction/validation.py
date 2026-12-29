@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 
-from memory.extraction.attribution import ALWAYS_REVIEW, limit_claim_type, rests_on
+from memory.extraction.attribution import ALWAYS_REVIEW, limit_claim_type, rests_on, takes_from_others
 from memory.extraction.chunking import RECORD_REF, Chunk, Segment
 from memory.extraction.spaces import SpaceBook
 from memory.extraction.types import CandidateDraft, EvidenceDraft, ExtractionPolicy
@@ -74,7 +74,7 @@ def _said_before(chunk: Chunk, evidence: tuple[EvidenceDraft, ...]) -> str:
     """What everybody but the user said before the last quoted message."""
     quoted = {item.message_id for item in evidence}
     last = max(i for i, segment in enumerate(chunk.segments) if segment.message_id in quoted)
-    return " ".join(segment.text for segment in chunk.segments[:last] if segment.role != "user")
+    return "\n".join([chunk.others_before, *(segment.text for segment in chunk.segments[:last] if segment.role != "user")])
 
 
 def build_candidates(
@@ -93,10 +93,15 @@ def build_candidates(
         evidence = tuple(dict.fromkeys(entry for entry, _ in checked))
         quotes = [entry.quote for entry in evidence]
         roles = {role for _, role in checked}
-        claim_type = limit_claim_type(item["claim_type"], roles, quotes, item["value"], _said_before(chunk, evidence))
+        said_before = _said_before(chunk, evidence)
+        claim_type = limit_claim_type(item["claim_type"], roles, quotes, item["value"], said_before)
         space, space_is_new = spaces.resolve(item.get("space"))
         review = (
-            policy.require_review or claim_type in ALWAYS_REVIEW or space_is_new or not rests_on(item["value"], quotes)
+            policy.require_review
+            or claim_type in ALWAYS_REVIEW
+            or space_is_new
+            or not rests_on(item["value"], quotes)
+            or takes_from_others(item["value"], quotes, said_before)
         )
         drafts.append(
             CandidateDraft(

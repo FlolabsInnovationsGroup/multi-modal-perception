@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 CHAT_KINDS = frozenset({"brain", "room", "website"})
 CUT_MARK = " [cut]"
+MAX_NUMBER_LENGTH = 30  # longer is a list of numbers, which may be cut anywhere
 NO_TEXT = "[no text]"  # a message with only a file; models refuse an empty one
 HEAD = (
     "<chat_reference>\n"
@@ -93,7 +94,9 @@ def _shorten(text: str, budget: int) -> str:
     for mark in (CUT_MARK, ""):
         room = budget - count_tokens(mark)
         piece = cut(text, room) if room > 0 else ""
-        piece = piece[: number_across(text, len(piece))[0]]  # half a number would be a wrong number
+        number = number_across(text, len(piece))[0]
+        if len(piece) - number <= MAX_NUMBER_LENGTH and piece[:number].strip():
+            piece = piece[:number]  # half a number would be a wrong number
         # ``cut`` always returns one character, and one character can be more than one token.
         if piece.strip() and count_tokens(piece) <= room:
             return piece + mark

@@ -643,5 +643,44 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertLess(count_tokens(model.calls[0]["user"]), 3000)
 
 
+class FinalReviewTests(unittest.TestCase):
+    def test_a_list_of_numbers_does_not_empty_the_chat(self):
+        for numbers in (",".join(map(str, range(1, 3000))), " ".join(map(str, range(100, 999)))):
+            turns = [Turn("1", "user", "Hi, I am Ana"), Turn("2", "user", "My plan is X"), Turn("3", "assistant", "Tell me more"), Turn("4", "user", numbers)]
+            bundle = ask(FakeStore(turns), ceiling=500)
+            self.assertEqual([turn.turn_id for turn in bundle.recent], ["1", "2", "3", "4"])
+            self.assertLessEqual(bundle.tokens, 500)
+            model = FakeModel(lambda user: {"summary": "Ana shared numbers."})
+            summary = RUNNER.run(summarise_block(turns, model, may_leave=True, settings=MemorySettings(summary_input_tokens=500)))
+            self.assertEqual(len(summary.turn_ids), 4)
+
+    def summary(self, said, answer):
+        return RUNNER.run(summarise_block([Turn("a", "user", said)], FakeModel(lambda user: {"summary": answer}), may_leave=True)).text
+
+    def test_two_numbers_side_by_side(self):
+        for said, answer in (
+            ("My iPhone 15 256 GB cost 999 euros.", "The user's iPhone 15 with 256 GB cost 999 euros."),
+            ("My iPhone 15 256 GB cost 999 euros.", "The iPhone 15 256 GB cost 999 euros."),
+            ("In 2023 120 users signed up, in 2024 340 did.", "120 users signed up in 2023 and 340 in 2024."),
+            ("It costs 1 500 euros", "It costs 1500 euros"), ("It costs 1500 euros", "It costs 1 500 euros"),
+        ):
+            self.assertEqual(self.summary(said, answer), answer)
+        with self.assertRaises(SummaryRejected):
+            self.summary("It costs 1 500 euros", "It costs 1 600 euros")
+
+    def test_secrets_are_found_before_a_turn_is_cut_and_in_file_names(self):
+        for length in range(60, 140, 4):
+            model = FakeModel(lambda user: {"summary": "ok"})
+            turns = [Turn("a", "user", "word " * length + "card 4111 1111 1111 1111 " + "word " * 400, ("password is Xk9vTq27.txt",))]
+            RUNNER.run(summarise_block(turns, model, may_leave=True, settings=MemorySettings(summary_input_tokens=200)))
+            self.assertNotIn("4111", model.calls[0]["user"])
+            self.assertNotIn("Xk9vTq27", model.calls[0]["user"])
+
+    def test_a_block_with_only_a_file_asks_for_a_real_summary(self):
+        model = FakeModel(lambda user: {"summary": "A file was shared."})
+        RUNNER.run(summarise_block([Turn("a", "user", "", ("plan.pdf",))], model, may_leave=True))
+        self.assertIn("at most 80 words", model.calls[0]["system"])
+
+
 if __name__ == "__main__":
     unittest.main()

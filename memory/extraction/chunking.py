@@ -17,6 +17,7 @@ from memory.extraction.types import NormalizedRecord
 from memory.tokens import count_tokens, fitting_end
 
 ROLES = frozenset({"user", "assistant", "system", "tool"})
+OTHERS_KEPT = 20_000  # characters
 RECORD_REF = "r1"  # one conversation per chunk
 # Also with invisible or full-width signs in between, which a model may read past.
 _TAG_START = re.compile("[<\uff1c](?=[^\\w<\uff1c]*+record)", re.IGNORECASE)
@@ -44,6 +45,7 @@ class Chunk:
     record_id: str
     provider: str
     segments: tuple[Segment, ...]
+    others_before: str = ""  # what others said just before this chunk; used by our checks, not sent
 
 
 def shown_text(text: str) -> str:
@@ -76,19 +78,25 @@ def split_text(text: str, budget: int) -> Iterator[tuple[int, int]]:
         start = end
 
 
-def _chunk(record: NormalizedRecord, segments: list[Segment]) -> Chunk:
+def _chunk(record: NormalizedRecord, segments: list[Segment], others_before: str) -> Chunk:
     digest = hashlib.sha256(record.record_id.encode("utf-8", "surrogatepass"))
     for segment in segments:
         digest.update(f"\x00{segment.message_id}\x00{segment.offset}\x00{segment.text}".encode("utf-8", "surrogatepass"))
     # The same text always gets the same id, so a retry can be recognised.
-    return Chunk(digest.hexdigest()[:16], record.record_id, record.provider, tuple(segments))
+    return Chunk(digest.hexdigest()[:16], record.record_id, record.provider, tuple(segments), others_before)
+
+
+def _others_said(before: str, segments: list[Segment]) -> str:
+    """The end of what everybody but the user has said so far."""
+    said = "\n".join([before, *(segment.text for segment in segments if segment.role != "user")])
+    return said[-OTHERS_KEPT:]
 
 
 def chunk_records(records: Sequence[NormalizedRecord], max_tokens: int) -> Iterator[Chunk]:
     """One chunk at a time, so a large import does not hold up other requests before it starts."""
     for record in records:
         current: list[Segment] = []
-        used = 0
+        used, others = 0, ""
         for message in record.messages:
             role = message.role if message.role in ROLES else "unknown"
             frame = count_tokens(render_segment(Segment("m999", "", role, "", 0)))
@@ -98,9 +106,10 @@ def chunk_records(records: Sequence[NormalizedRecord], max_tokens: int) -> Itera
                     continue
                 cost = frame + count_tokens(piece)
                 if current and used + cost > max_tokens:
-                    yield _chunk(record, current)
+                    yield _chunk(record, current, others)
+                    others = _others_said(others, current)
                     current, used = [], 0
                 current.append(Segment(f"m{len(current) + 1}", message.message_id, role, piece, start))
                 used += cost
         if current:
-            yield _chunk(record, current)
+            yield _chunk(record, current, others)

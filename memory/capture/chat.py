@@ -136,9 +136,12 @@ async def capture_message(
     # A repeated id counts once, as its newest version: evidence names a message by its id alone.
     earlier = {item.message_id: item for item in context if item.message_id != message.message_id}
     consent = switch.health_consent is True
-    recent = [*earlier.values()][-settings.capture_context_messages :]
+    newest = [*earlier.values()][-settings.capture_context_messages :]
+    # Before anything is cut: "my password is" can be cut off and leave the password.
+    recent = await asyncio.to_thread(
+        lambda: [item for item in newest if not must_stay(item.text, health_consent=consent)]
+    )
     kept, cut_off = _fit_context(message, recent, max_tokens)
-    kept = [item for item in kept if not must_stay(item.text, health_consent=consent)]
     outcome = await service.extract(
         [NormalizedRecord(chat_id, PROVIDER, (*kept, message))],
         replace(policy, require_review=True, max_chunk_tokens=max_tokens),

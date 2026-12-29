@@ -9,7 +9,14 @@ import time
 import wave
 from typing import Dict, Optional
 
-from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, OpenAIError, RateLimitError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    OpenAIError,
+    RateLimitError,
+)
 from websockets.exceptions import WebSocketException
 
 logger = logging.getLogger(__name__)
@@ -71,7 +78,7 @@ def failure_status(exc: Exception) -> int:
     """504 for a timeout, 503 when trying again later can help, else 502."""
     if isinstance(exc, APITimeoutError):  # a subclass of APIConnectionError: check first
         return 504
-    return 503 if isinstance(exc, (APIConnectionError, RateLimitError)) else 502
+    return 503 if isinstance(exc, (APIConnectionError, InternalServerError, RateLimitError)) else 502
 
 
 class SpeechSynthesisError(Exception):
@@ -236,7 +243,7 @@ class UltraFastOpenAIService:
         normalized_text = (text_input or "").strip()
         try:
             transcript = await self.transcribe_audio(audio_bytes, audio_filename)
-        except OpenAIError as exc:
+        except Exception as exc:  # noqa: BLE001 - also an answer that cannot be read
             logger.warning("Transcription failed: %s", type(exc).__name__)
             raise ChatGenerationError(failure_status(exc)) from None
 

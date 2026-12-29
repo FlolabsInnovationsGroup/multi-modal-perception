@@ -12,7 +12,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from memory.model import JsonModel
+from memory.model import JsonModel, ModelMisconfigured
 from memory.settings import MemorySettings
 from memory.tokens import cut
 
@@ -105,7 +105,8 @@ async def order(
             )
         scores = _read_scores(doc, len(places))
     except Exception as exc:  # noqa: BLE001 - a broken reranker must never break the answer
-        reason = "timeout" if isinstance(exc, TimeoutError) else "invalid_output" if isinstance(exc, ValueError) else "unavailable"
+        reasons = ((TimeoutError, "timeout"), (ValueError, "invalid_output"), (ModelMisconfigured, "not_configured"))
+        reason = next((name for kind, name in reasons if isinstance(exc, kind)), "unavailable")
         # The type only: a message could repeat the question or a memory.
         logger.warning("Rerank kept the merge order: %s (%s), %d items", reason, type(exc).__name__, len(places))
         return Ranking(items, {}, reason)

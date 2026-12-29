@@ -382,5 +382,51 @@ class ModelCallTests(RouteTests):
         self.assertEqual(paths, set(re.findall(r"### `POST (/memory/\w+)`", guide)))
 
 
+class FinalReviewTests(RouteTests):
+    async def test_a_description_with_a_secret_is_not_sent(self):
+        fake = quoting("I like tea")
+        spaces = [{"key": "Work", "description": "password is Hunter22x"}, {"key": "Home", "description": "family"}]
+        await self.post("extract", extract_body(spaces=spaces), fake)
+        sent = fake.calls[0]["messages"][1]["content"]
+        self.assertNotIn("Hunter22x", sent)
+        self.assertIn("family", sent)
+
+    async def test_a_caller_that_leaves_while_sending_is_not_a_crash(self):
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        sent = []
+
+        async def send(event):
+            sent.append(event)
+
+        scope = {"type": "http", "method": "POST", "path": "/memory/rank", "raw_path": b"/memory/rank", "query_string": b"", "root_path": "",
+                 "scheme": "http", "http_version": "1.1", "server": ("s", 80), "client": ("c", 1), "headers": [(b"authorization", f"Bearer {KEY}".encode())]}
+        await main.app(scope, receive, send)
+        self.assertEqual(sent[0]["status"], 499)
+
+
+    async def test_a_damaged_key_is_not_an_outage(self):
+        for key in ("sk-fake\n", " ", "sk-f\u00e4ke"):
+            with mock.patch.object(os, "environ", {**os.environ, "OPENAI_API_KEY": key}):
+                self.assert_error(await self.post("extract", extract_body(), quoting()), 503, "not_configured")
+
+    async def test_rank_says_when_the_key_is_wrong(self):
+        items = [{"key": k, "text": k, "may_leave": True} for k in "ab"]
+        fake = FakeOpenAI(lambda user: status_error(openai.AuthenticationError, 401))
+        self.assertEqual((await self.post("rank", {"question": "?", "items": items}, fake)).json()["fallback"], "not_configured")
+
+    async def test_the_log_names_the_wrong_setting_but_not_its_value(self):
+        with mock.patch.dict(os.environ, {"MEMORY_RERANK_TOP": "SECRET"}), self.assertLogs("api", "ERROR") as logs:
+            await self.post("rank", {"question": "?", "items": []})
+        self.assertIn("MEMORY_RERANK_TOP", logs.output[0])
+        self.assertNotIn("SECRET", logs.output[0])
+
+    async def test_a_summary_names_the_turns_that_were_cut(self):
+        turns = [{"turn_id": "1", "role": "user", "text": "Short"}, {"turn_id": "2", "role": "assistant", "text": "word " * 20_000}]
+        result = (await self.post("summarise", {"turns": turns, "may_leave": True}, FakeOpenAI(lambda user: {"summary": "ok"}))).json()
+        self.assertEqual((result["turn_ids"], result["cut_turn_ids"]), (["1", "2"], ["2"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 
 from memory.extraction.chunking import split_text
@@ -41,7 +42,7 @@ SCHEMA = {
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _LIST_MARK = re.compile(r"^\s*\d{1,2}[.)]\s", re.MULTILINE)
 _POINT_FIRST = re.compile(r"(?<![\w.,])(?=\.\d)")
-_SPACED_THOUSANDS = re.compile(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))")
+_SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)")
 _NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
 _THREE_PLACES = re.compile(r"\d{1,3}\.\d{3}")  # 1.500 can be one and a half, or 1500 as written in German
@@ -65,8 +66,8 @@ class SummaryNotAllowed(SummaryError):
 
 
 def _numbers(text: str) -> set[Decimal | str]:
-    """Every number written in digits. 1,500, 1 500 and 1500 are the same, and so are 05 and 5, .5 and 0.5."""
-    text = _POINT_FIRST.sub("0", _SPACED_THOUSANDS.sub("", text))
+    """Every number written in digits. 1,500 and 1500 are the same, and so are 05 and 5, .5 and 0.5."""
+    text = _POINT_FIRST.sub("0", text)
     found: set[Decimal | str] = set()
     for number in _NUMBER.findall(text):
         plain = number.replace(",", "") if _THOUSANDS.fullmatch(number) else number
@@ -77,9 +78,16 @@ def _numbers(text: str) -> set[Decimal | str]:
     return found
 
 
+def _joined(group: re.Match) -> str:
+    return re.sub(r"\s", "", group[0])
+
+
 def _known_numbers(text: str) -> set[Decimal | str]:
-    """The numbers a summary of this text may contain: also "three" as 3, and 3.12 for version 3.12.10."""
-    found = _numbers(text)
+    """The numbers a summary of this text may contain: also "three" as 3, and 3.12 for version 3.12.10.
+
+    "1 500" may be one number or, as in "iPhone 15 256 GB", two: both readings count.
+    """
+    found = _numbers(text) | _numbers(_SPACED_THOUSANDS.sub(_joined, text))
     found |= {Decimal(_NUMBER_WORDS.index(word)) for word in re.findall(r"[a-z]+", text.casefold()) if word in _NUMBER_WORDS}
     for number in [number for number in found if isinstance(number, str) and number.count(".") > 1]:
         found |= _numbers(number.rsplit(".", 1)[0])
@@ -97,8 +105,10 @@ def _problem(doc: object, sent: str, settings: MemorySettings) -> str | None:
         return "wrong_shape"
     if count_tokens(text) > 2 * settings.summary_tokens:  # the model was asked for less than half of this
         return "too_long"
+    said = _known_numbers(sent)
     text = _LIST_MARK.sub("", text)
-    known = _numbers(text) <= _known_numbers(sent) and _negatives(text) <= _negatives(sent)
+    text = _SPACED_THOUSANDS.sub(lambda group: "" if _numbers(_joined(group)) <= said else group[0], text)
+    known = _numbers(text) <= said and _negatives(text) <= _negatives(sent)
     return None if known else "invented_number"
 
 
@@ -107,6 +117,8 @@ def _length_limit(turns: Sequence[dict], settings: MemorySettings) -> str:
     text = " ".join(turn["text"] for turn in turns)
     share = 0.8 * settings.summary_tokens / max(1, count_tokens(text))
     words = len(text.split())
+    if len(text) < 50:  # only a file, or a few words: nothing to measure the language by
+        return f"{max(1, settings.summary_tokens // 5)} words"
     if len(text) > 12 * words:  # Chinese and others do not put spaces between words
         return f"{max(1, int(share * len(text)))} characters"
     return f"{max(1, int(share * words))} words"
@@ -136,11 +148,12 @@ async def summarise_block(
     if len(turns) > settings.summary_max_turns:
         raise SummaryRejected("The block has too many turns.")
     # Very long turns are cut, longest first; otherwise a block could be too large on every retry.
+    turns = [replace(turn, text=_without_secret(turn.text)) for turn in turns]  # before anything is cut
     turns = squeeze(turns[::-1], settings.summary_input_tokens)[::-1]
     if len(turns) != len(ids):
         raise SummaryRejected("The block is too large to summarise.")
-    payload = {"turns": [{"role": turn.role, "text": _without_secret(turn.text)} for turn in turns]}
-    names = dict.fromkeys(name for turn in turns for name in turn.attachments)
+    payload = {"turns": [{"role": turn.role, "text": turn.text} for turn in turns]}
+    names = dict.fromkeys(_without_secret(name) for turn in turns for name in turn.attachments)
     room = settings.summary_input_tokens // 10
     payload["files"] = [name for name in names if (room := room - count_tokens(name)) >= 0]
     system = SYSTEM_PROMPT.format(limit=_length_limit(payload["turns"], settings))
@@ -165,7 +178,7 @@ async def summarise_block(
     if problem:
         logger.warning("Chat summary rejected: %s, %d turns", problem, len(ids))
         raise SummaryRejected(f"The answer of the summary model was invalid: {problem}.")
-    return Summary(ids, doc["summary"].strip())
+    return Summary(ids, doc["summary"].strip(), cut_turn_ids=tuple(turn.turn_id for turn in turns if turn.cut))
 
 
 def blocks_to_summarise(

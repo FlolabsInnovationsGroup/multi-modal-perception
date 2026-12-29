@@ -727,6 +727,6 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 
 **Approved by Ahsan (2026-12-29), on branch `M4_ASH`; the service owner has not reviewed it yet.**
 
-- **Chat failures:** `/process` and `/openAI` answer 504 on a timeout, 503 when OpenAI cannot be reached or limits the rate, and 502 otherwise, with a fixed sentence. This replaces the 200 answer that repeated the whole prompt, which was kept on 2026-12-20 until FloBrain could take it. FloBrain `main` (`d024335c`) turns every error status into its own error in `brain/llm/multimodal_adapter.py`. Other callers of these routes are not known here: the owner should confirm there are none before this is released.
+- **Chat failures:** `/process` and `/openAI` answer 504 on a timeout, 503 when OpenAI cannot be reached, is down or limits the rate, and 502 otherwise, with a fixed sentence. This replaces the 200 answer that repeated the whole prompt, which was kept on 2026-12-20 until FloBrain could take it. FloBrain `main` (`d024335c`) turns every error status into its own error in `brain/llm/multimodal_adapter.py`. Other callers of these routes are not known here: the owner should confirm there are none before this is released.
 - **Memory routes:** six routes under `/memory/`, behind the service key, using the company OpenAI key. Nothing is stored. See `docs/memory/README.md`.
 - **Open:** one real call to confirm the model accepts the strict JSON schemas; the quality of real answers.

@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from starlette.requests import ClientDisconnect
 
 from memory.capture.chat import CaptureResult, CaptureSwitch, capture_message, skip_reason
 from memory.extraction.chunking import chunk_records
@@ -37,7 +38,7 @@ from memory.history.assemble import assemble, render
 from memory.history.summary import SummaryNotAllowed, SummaryRejected, summarise_block
 from memory.history.types import DocumentChunk, Summary, Turn
 from memory.imports.pipeline import import_conversations
-from memory.imports.sensitive import screen
+from memory.imports.sensitive import must_stay, screen
 from memory.model import ModelMisconfigured, ModelUnavailable
 from memory.openai_model import OpenAIJsonModel
 from memory.ranking.rerank import RankItem, order
@@ -114,7 +115,13 @@ class _WithSpaces(_Body):
         return self
 
     def build_spaces(self) -> list[Space] | None:
-        return None if self.spaces is None else [Space(space.key, space.description) for space in self.spaces]
+        """Every AI call contains the names and descriptions; a description with a secret is left out."""
+        if self.spaces is None:
+            return None
+        return [
+            Space(space.key, "" if must_stay(space.description[:1000], health_consent=True) else space.description)
+            for space in self.spaces
+        ]
 
 
 class ExtractIn(_WithSpaces):
@@ -250,8 +257,9 @@ def _client() -> AsyncOpenAI:
 
 
 def _model(settings: MemorySettings) -> OpenAIJsonModel:
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise ModelMisconfigured("no key")
+    key = os.environ.get("OPENAI_API_KEY", "")
+    if not key or key != key.strip() or not key.isascii():  # a stray line break would look like an outage
+        raise ModelMisconfigured("OPENAI_API_KEY is missing or damaged")
     return OpenAIJsonModel(
         _client(), DEFAULT_MODEL, max_output_tokens=settings.max_output_tokens, reasoning_effort=REASONING_EFFORT
     )
@@ -266,6 +274,7 @@ async def _check_size(records: Sequence[NormalizedRecord], settings: MemorySetti
         raise _Refused(413, "too_large", "Too much text for one request. Send fewer conversations at a time.")
 
 
+_CALLER_GONE = (499, "caller_gone", "The caller closed the connection.")
 _NOT_CONFIGURED = (503, "not_configured", "The memory service has no working AI model.")
 _UNAVAILABLE = (503, "model_unavailable", "The AI model is unavailable. Try again later.")
 _INVALID = (502, "invalid_output", "The AI model gave no usable answer.")
@@ -277,7 +286,7 @@ async def _while_connected(request: Request, work: Coroutine) -> dict:
     try:
         while not (await asyncio.wait({task}, timeout=2))[0]:
             if await request.is_disconnected():
-                raise _Refused(499, "caller_gone", "The caller closed the connection.")
+                raise _Refused(*_CALLER_GONE)
         return task.result()
     finally:
         task.cancel()
@@ -291,13 +300,15 @@ def _route(path: str, kind: type[Body]):
         async def endpoint(request: Request) -> JSONResponse:
             try:
                 settings = MemorySettings.from_env()
-            except ValueError:
-                logger.error("A MEMORY_ setting is invalid.")
+            except ValueError as exc:  # names the setting, never its value
+                logger.error("A MEMORY_ setting is invalid: %s", exc)
                 return _Refused(*_NOT_CONFIGURED).response
             try:
                 return JSONResponse(await _while_connected(request, handler(await _read(request, kind, settings), settings)))
             except _Refused as refused:
                 return refused.response
+            except ClientDisconnect:
+                return _Refused(*_CALLER_GONE).response
             except (ExtractionNotAllowed, SummaryNotAllowed):
                 return _Refused(403, "not_allowed", "This text may not be sent to an AI model.").response
             except ModelMisconfigured as exc:
@@ -402,7 +413,7 @@ async def summarise(body: SummariseIn, settings: MemorySettings) -> dict:
     model = _model(settings)
     turns = [turn.build() for turn in body.turns]
     summary = await summarise_block(turns, model, may_leave=body.may_leave, settings=settings)
-    return {"turn_ids": summary.turn_ids, "text": summary.text, "total_tokens": model.total_tokens}
+    return {"turn_ids": summary.turn_ids, "text": summary.text, "cut_turn_ids": summary.cut_turn_ids, "total_tokens": model.total_tokens}
 
 
 class _SentHistory:

@@ -10,6 +10,7 @@ Run from the repository root:
     python -m unittest discover -s tests -p "test_legacy_routes.py"
 """
 
+import json
 import os
 import unittest
 from types import SimpleNamespace
@@ -101,6 +102,7 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
             (openai.APITimeoutError(request), 504),
             (openai.APIConnectionError(request=request), 503),
             (openai.RateLimitError("SECRET", response=httpx.Response(429, request=request), body=None), 503),
+            (openai.InternalServerError("SECRET", response=httpx.Response(503, request=request), body=None), 503),
             (openai.AuthenticationError("SECRET", response=httpx.Response(401, request=request), body=None), 502),
             (RuntimeError("SECRET"), 502),
         ]
@@ -129,6 +131,9 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(route, "get_ultra_fast_service", return_value=service):
                 spoken = await self.request("POST", path, files={"audio_file": ("a.wav", b"RIFF", "audio/wav")})
                 self.assertEqual(spoken.status_code, 504, path)
+                with mock.patch.object(service, "transcribe_audio", side_effect=json.JSONDecodeError("SECRET", "SECRET", 0)):
+                    broken = await self.request("POST", path, files={"audio_file": ("a.wav", b"RIFF", "audio/wav")})
+                self.assertEqual((broken.status_code, broken.json()), (502, {"detail": "The AI service is temporarily unavailable."}))
                 for _ in range(2):  # an empty answer is not remembered
                     self.assertEqual((await self.request("POST", path, data={"text_input": f"Empty {path}"})).status_code, 502)
         self.assertEqual(create.await_count, 4)

@@ -62,8 +62,9 @@ _PASSWORD = re.compile(
 # "password hunter2", "password's hunter2", "changed my password to hunter2", "pw: hunter2". Less clear than
 # "is", so the value must look like a password: see _looks_secret.
 _LOOSE_PASSWORD = re.compile(
-    r"\b(?:password|passwd|passcode|passphrase|pwd|pass|pw)(?:'s)?"
-    r"(?:\s{0,3}[:=]\s{0,3}|\s{1,3}(?:to\s{1,3}|->\s{0,3})?)[\"'`*]{0,3}(?P<value>[^\s\"'`*]{5,64})",
+    r"\b(?:(?:password|passwd|passcode|passphrase|pwd)(?:'s)?(?P<clear>\s{0,3}[:=]\s{0,3}|\s{1,3}(?:to\s{1,3}|->\s{0,3}))"
+    r"|(?:password|passwd|passcode|passphrase|pwd)(?:'s)?\s{1,3}"
+    r"|(?:pass|pw)(?P<short>\s{0,3}[:=]\s{0,3}))[\"'`*]{0,3}(?P<value>[^\s\"'`*]{5,64})",
     re.IGNORECASE,
 )
 _CODE = re.compile(
@@ -72,7 +73,7 @@ _CODE = re.compile(
     re.IGNORECASE,
 )
 _RECOVERY = re.compile(r"\b(?:recovery|seed|backup)\s{1,3}phrase\b[^a-z]{0,5}(?:is\b[^a-z]{0,5})?(?:[a-z]{3,8}[\s,]{1,3}){11}[a-z]{3,8}", re.IGNORECASE)
-_PROGRAM_CODE = re.compile(r"[A-Za-z_][\w.]{0,60}[(\[]")  # password = getpass(...), form["password"]
+_PROGRAM_CODE = re.compile(r"[A-Za-z_][\w.]{0,60}[(\[][)\]]?")  # getpass(), form["password"]: ends at the bracket or quote
 _PIN = re.compile(r"\b(?:pin|pin code|pin number|cvv|cvc)\s{0,3}(?:=|:|\bis\b)\s{0,3}[0-9]{3,8}\b", re.IGNORECASE)
 _URL_LOGIN = re.compile(r"://[^\s:/@]{0,100}:[^\s/@]{1,100}@")
 # Words that follow "password is" or "password:" when no password is given.
@@ -110,7 +111,7 @@ _HEALTH_TERMS = (
     "hypertension", "hepatitis", "hiv", "herpes", "chlamydia", "endometriosis", "pregnant", "pregnancy",
     "miscarriage", "infertility", "abortion", "anorexia", "bulimia", "surgery", "psychiatrist", "hospitali[sz]ed",
     "prescribed", "lupus", "crohn'?s", "ocd", "celiac", "coeliac", "mastectomy", "high cholesterol", "ivf", "chemo",
-    "rehab", "lithium", "zoloft", "i have bipolar", "i am bipolar", "i'm bipolar", "torn (?:acl|ligament|meniscus)",
+    "lithium(?! (?:ion|battery|batteries|polymer|cells?))", "zoloft", "i have bipolar", "i am bipolar", "i'm bipolar", "torn (?:acl|ligament|meniscus)",
     "sertraline", "prozac", "xanax", "metformin",
 )
 _HEALTH = re.compile(rf"\b(?:{'|'.join(_HEALTH_TERMS)})\b".replace(" ", r"[\s-]"), re.IGNORECASE)
@@ -139,17 +140,19 @@ def _states_password(text: str) -> bool:
         value = match["value"].rstrip(".,;:!?)")
         if match["quote"] and len(value) >= _MIN_PASSWORD_LENGTH:
             return True
-        if len(value) >= _MIN_PASSWORD_LENGTH and value.lower() not in _NOT_A_PASSWORD and not _PROGRAM_CODE.match(value):
+        if len(value) >= _MIN_PASSWORD_LENGTH and value.lower() not in _NOT_A_PASSWORD and not _PROGRAM_CODE.fullmatch(value):
             return True
-    if any(_looks_secret(match["value"].rstrip(".,;:!?)")) for match in _LOOSE_PASSWORD.finditer(text)):
-        return True
+    for match in _LOOSE_PASSWORD.finditer(text):
+        value = match["value"].rstrip(".,;:!?)")
+        if _looks_secret(value) or ((match["clear"] or match["short"]) and value.isdecimal()):
+            return True
     return any(pattern.search(text) for pattern in (_PIN, _CODE, _RECOVERY, _URL_LOGIN))
 
 
 def _looks_secret(value: str) -> bool:
     """Letters mixed with a digit or a special sign, as passwords are and ordinary words are not."""
     mixed = any(ch.isalpha() for ch in value) and any(not ch.isalpha() and ch not in "-'/." for ch in value)
-    return len(value) >= 5 and mixed and not _PROGRAM_CODE.match(value)
+    return len(value) >= 5 and mixed and not _PROGRAM_CODE.fullmatch(value)
 
 
 def find_sensitive(text: str) -> tuple[str, ...]:

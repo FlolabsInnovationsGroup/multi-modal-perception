@@ -388,5 +388,22 @@ class SecretFormsTests(unittest.TestCase):
             self.assertEqual(find_sensitive(text), ("health",), text)
 
 
+class FinalReviewTests(unittest.TestCase):
+    def test_passwords_with_brackets_and_only_digits(self):
+        for text in ("password: P(ssw0rd1 and I live in Lisbon", "my password is Summer(2026)! and I live in Lisbon", "password is abc(123xyz",
+                     "PASSWORD IS Horse[battery1", "pw: 84739201", "I changed my password to 84739201"):
+            self.assertIn("password", find_sensitive(text), text)
+
+    def test_everyday_sentences_are_not_held_back(self):
+        for text in (
+            "I want to pass CS50x before summer", "I need to pass COMP2001 this semester", "We must pass ISO27001 this year",
+            "Please pass user_id to the function", "You can pass max_tokens=100 to the API", "Boarding pass A12345 gate 7",
+            "Did everyone pass (including Ana)?", "We use a lithium battery in the sensor", "The rehab of the old house costs 20k",
+            "password = input()", "token = config[KEY]", "The password policy needs 12 characters",
+        ):
+            self.assertEqual(find_sensitive(text), (), text)
+        self.assertEqual(find_sensitive("I take lithium every day"), ("health",))
+
+
 if __name__ == "__main__":
     unittest.main()

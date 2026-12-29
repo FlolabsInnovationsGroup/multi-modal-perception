@@ -7,6 +7,7 @@ Run from the repository root:
 import asyncio
 import hashlib
 import os
+import re
 import time
 import unittest
 from dataclasses import fields
@@ -523,6 +524,45 @@ class ReviewFindingTests(unittest.TestCase):
             return ValueError("x") if "cat" in user else ExtractionUnavailable("x")
         with self.assertRaises(ExtractionUnavailable):
             run(FakeExtractionClient(respond), [record(("user", "a cat")), record(("user", "a dog"), record_id="b")])
+
+
+class FinalReviewTests(unittest.TestCase):
+    """Found in the last review before the pull request."""
+
+    def claim(self, before, quote, value, **settings):
+        def respond(user):
+            ref = re.search(r'message="(m\d+)" role="user">\n' + re.escape(quote), user)
+            return document(user, *([candidate(quote, message_id=ref[1], value=value)] if ref else []))
+        messages = [("assistant", before), ("user", quote)] if before else [("user", quote)]
+        return run(FakeExtractionClient(respond), [record(*messages)], NO_FORCED_REVIEW, **settings).drafts[0]
+
+    def test_answers_to_a_question_are_the_users_own(self):
+        for before, quote, value in (
+            ("What programming language do you prefer?", "Python, thanks!", "Prefers Python"),
+            ("Do you have any allergies?", "Yes, peanuts.", "Allergic to peanuts"),
+            ("Where do you live?", "Yes, near Lisbon.", "Lives near Lisbon"),
+            ("Do you live in Paris?", "Yes", "Lives in Paris"),
+            ("", "\u6211\u53ef\u4ee5\u8bf4\u6cd5\u8bed", "speaks French"),
+            ("", "\u092e\u0948\u0902 \u092f\u0939\u093e\u0901 \u0926\u093f\u0932\u094d\u0932\u0940 \u092e\u0947\u0902 \u0930\u0939\u0924\u093e \u0939\u0942\u0901", "lives in Delhi"),
+            ("", "\ub124\ub35c\ub780\ub4dc\uc5d0 \uc0b4\uc544\uc694", "lives in the Netherlands"),
+        ):
+            with self.subTest(quote):
+                self.assertEqual(self.claim(before, quote, value).claim_type, "explicit")
+
+    def test_more_ways_to_agree(self):
+        idea, value = "I suggest PostgreSQL as the database for the shop.", "Uses PostgreSQL as the database for the shop"
+        for start in ("Absolutely", "Yup", "Alright", "Fine", "Love it", "Go for it", "I agree", "Correct", "Great"):
+            draft = self.claim(idea, f"{start}, use it for the shop.", value)
+            self.assertEqual((draft.claim_type, draft.requires_review), ("assistant_suggested", True), start)
+
+    def test_words_taken_from_somebody_else_are_always_reviewed(self):
+        draft = self.claim("I suggest PostgreSQL for the shop.", "My shop will have it by May", "shop uses PostgreSQL by May")
+        self.assertEqual((draft.claim_type, draft.requires_review), ("explicit", True))
+
+    def test_the_idea_can_be_in_an_earlier_chunk(self):
+        long_idea = "Some background first. " * 100 + "I suggest PostgreSQL for the shop. " + "More details follow. " * 100
+        draft = self.claim(long_idea, "Yes, use it for the shop", "uses PostgreSQL for the shop", max_chunk_tokens=300)
+        self.assertEqual((draft.claim_type, draft.requires_review), ("assistant_suggested", True))
 
 
 if __name__ == "__main__":

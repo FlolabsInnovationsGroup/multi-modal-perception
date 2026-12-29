@@ -557,5 +557,15 @@ class DetailTests(unittest.TestCase):
                 self.measure(cases)
 
 
+class FinalReviewTests(unittest.TestCase):
+    def test_a_long_context_is_checked_before_it_is_cut(self):
+        for secret in ("my password is Xk9vTq27LmPz ", "I was diagnosed with a rare thing called Xk9vTq27LmPz "):
+            for length in range(4000, 4500, 20):
+                text = "intro " * 20 + secret + ("so please note it down. " * 400)[:length]
+                client = answering()
+                capture(client, "Thanks, I moved to Lisbon in March and like it.", [msg("a", text)])
+                self.assertNotIn("Xk9vTq27", client.calls[0]["user"])
+
+
 if __name__ == "__main__":
     unittest.main()

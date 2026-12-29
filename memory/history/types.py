@@ -23,6 +23,7 @@ class Summary:
     turn_ids: tuple[str, ...]  # every turn it covers, oldest first
     text: str
     cut: bool = False
+    cut_turn_ids: tuple[str, ...] = ()  # turns too long to be read to their end: details there are missing
 
     @property
     def first_turn_id(self) -> str:
