@@ -3,7 +3,7 @@ import logging
 from typing import Optional
 from schemas import PerceptionReply
 from api.speech import MAX_AUDIO_BYTES
-from services.openai_service import get_ultra_fast_service, DEFAULT_MODEL
+from services.openai_service import ChatGenerationError, get_ultra_fast_service, DEFAULT_MODEL
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -63,11 +63,13 @@ async def openAI_data(
             total_tokens=total_tokens,
         )
 
+    except ChatGenerationError as failure:
+        raise HTTPException(status_code=failure.status, detail="The AI service is temporarily unavailable.") from None
     except RuntimeError as config_error:
         raise HTTPException(
             status_code=500,
             detail="Perception system misconfiguration (missing OpenAI setup).",
         ) from config_error
     except Exception as e:
-        logger.error(f"Error during processing: {str(e)}")
+        logger.error("Error during processing: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Internal Perception System Error") from e
