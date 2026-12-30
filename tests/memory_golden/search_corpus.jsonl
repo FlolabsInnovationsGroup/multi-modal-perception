@@ -1,0 +1,40 @@
+{"index": "memories", "ref": "m-python", "text": "The user prefers Python for backend work."}
+{"index": "memories", "ref": "m-short", "text": "The user wants short answers because they read on a phone."}
+{"index": "memories", "ref": "m-billing", "text": "The team decided to ship the billing page in March."}
+{"index": "memories", "ref": "m-ankle", "text": "The user sprained their left ankle and will not run until February."}
+{"index": "memories", "ref": "m-laptop", "text": "The user saves 200 a month for a new laptop."}
+{"index": "memories", "ref": "m-guitar", "text": "The user practises guitar every evening."}
+{"index": "memories", "ref": "m-peanut", "text": "Lena, the user's sister, is allergic to peanuts."}
+{"index": "memories", "ref": "m-sunday", "text": "The user never works on Sundays."}
+{"index": "memories", "ref": "m-ticket", "text": "Ticket FLB-2291 tracks the slow login bug."}
+{"index": "memories", "ref": "m-server", "text": "The staging server is called heron-07."}
+{"index": "memories", "ref": "m-physics", "text": "Physics homework is due every Friday."}
+{"index": "memories", "ref": "m-spanish", "text": "The user is learning Spanish."}
+{"index": "memories", "ref": "m-vegetarian", "text": "The user does not eat meat."}
+{"index": "memories", "ref": "m-morning", "text": "The user concentrates best before nine in the morning."}
+{"index": "memories", "ref": "m-invoice", "text": "Invoice INV-5530 was paid twice by mistake."}
+{"index": "knowledge", "ref": "hr/leave.md#who", "text": "Every intern may take two days of leave per month."}
+{"index": "knowledge", "ref": "hr/leave.md#how", "text": "Send a leave request to the HR lead one week ahead."}
+{"index": "knowledge", "ref": "eng/deploy.md#when", "text": "Deployments happen on Tuesday and Thursday only."}
+{"index": "knowledge", "ref": "eng/deploy.md#rollback", "text": "To undo a release, redeploy the previous image tag."}
+{"index": "knowledge", "ref": "eng/errors.md#e4102", "text": "Error E-4102 means the upload is larger than 25 MB."}
+{"index": "knowledge", "ref": "sales/discount.md#limit", "text": "Discounts above 15 percent need approval by the sales lead."}
+{"index": "knowledge", "ref": "eng/access.md#keys", "text": "Access keys are rotated every 90 days."}
+{"index": "knowledge", "ref": "hr/hours.md#core", "text": "Everyone is online between 14:00 and 17:00."}
+{"index": "knowledge", "ref": "eng/oncall.md#pager", "text": "The on-call engineer answers a page within 15 minutes."}
+{"index": "history", "ref": "chat-1:12", "text": "User: my flight to Lisbon leaves on 3 May at 06:40."}
+{"index": "history", "ref": "chat-1:40", "text": "User: please call the project Bluebird from now on."}
+{"index": "history", "ref": "chat-2:8", "text": "User: the dentist said to come back in six months."}
+{"index": "history", "ref": "chat-2:31", "text": "User: we agreed that Omar presents the demo."}
+{"index": "history", "ref": "chat-3:5", "text": "User: my landlord raised the rent to 900."}
+{"index": "history", "ref": "chat-3:77", "text": "User: the wifi name at the cabin is PineNet."}
+{"index": "history", "ref": "chat-4:19", "text": "User: I returned the blue jacket because it was too small."}
+{"index": "history", "ref": "chat-4:60", "text": "User: the recipe needs two spoons of tahini."}
+{"index": "documents", "ref": "lease.pdf#4", "text": "The tenant must give notice three months before moving out."}
+{"index": "documents", "ref": "lease.pdf#9", "text": "Pets are allowed with written permission."}
+{"index": "documents", "ref": "report.docx#2", "text": "Revenue grew by 12 percent in the third quarter."}
+{"index": "documents", "ref": "report.docx#6", "text": "The main risk is that two suppliers may stop delivering."}
+{"index": "documents", "ref": "manual.pdf#17", "text": "Hold the reset button for ten seconds to restore factory settings."}
+{"index": "documents", "ref": "manual.pdf#21", "text": "The battery lasts about eight hours."}
+{"index": "documents", "ref": "thesis.txt#3", "text": "The study followed 48 students for one year."}
+{"index": "documents", "ref": "contract.pdf#7", "text": "Late payment adds two percent interest per month."}

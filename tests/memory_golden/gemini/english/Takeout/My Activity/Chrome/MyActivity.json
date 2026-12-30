@@ -1,0 +1,10 @@
+[
+  {
+    "header": "Chrome",
+    "title": "Prompted UNRELATED-CHROME Gemini Apps",
+    "titleUrl": "https://gemini.google.com/app/0000invented0001",
+    "time": "2026-03-02T18:00:00Z",
+    "products": ["Chrome"],
+    "safeHtmlItem": [{"html": "UNRELATED-CHROME"}]
+  }
+]

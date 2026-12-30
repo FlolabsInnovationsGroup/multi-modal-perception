@@ -862,3 +862,7 @@ These are team responsibilities, not user roles implemented by this service.
 | Staging/release/rollback | Lead + platform/backend | Provide tested artifact and failure/rollback evidence | T6/T7 |
 
 Named teammate assignments are not provided. The lead assigns humans to the suggested roles in the plan; AI must not invent names or commitments. Responsibility transfer does not remove security acceptance checks.
+
+## Outside this plan: memory
+
+The memory work of seats M4 and M2 (`memory/`, `api/memory_routes.py`) is not part of the provider integration and has its own plan with the memory team. It does not use or change the `/provider/` routes. What was decided is in the [review record](review-record.md), how it is used in the [memory guide](../memory/README.md) and in [access and search](../memory/access-and-search.md).

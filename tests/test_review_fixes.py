@@ -27,6 +27,7 @@ import services.openai_service as speech_service
 from api import openAI as openai_route
 from api import process as process_route
 from services.openai_service import (
+    ChatGenerationError,
     SYNTHESIS_CHUNK_CHARS,
     SpeechSynthesisError,
     UltraFastOpenAIService,
@@ -95,17 +96,17 @@ class ChatErrorLoggingTests(unittest.IsolatedAsyncioTestCase):
         root.addHandler(handler)
         root.setLevel(logging.DEBUG)
         try:
-            result, tokens = await service.generate_response(secret_text)
+            with self.assertRaises(ChatGenerationError) as caught:
+                await service.generate_response(secret_text)
         finally:
             root.removeHandler(handler)
             root.setLevel(old_level)
-        # The reply to FloBrain is unchanged (agreeing a status code is for the backend owner).
-        self.assertTrue(result.startswith("Perception system temporarily unavailable."))
-        self.assertEqual(tokens, 0)
+        self.assertEqual(caught.exception.status, 502)
+        self.assertIsNone(caught.exception.__cause__)
         self.assertIn("Chat generation failed: RuntimeError", handler.messages)
         logged = "\n".join(handler.messages)
         for secret in (PROVIDER_KEY, secret_text, "Incorrect API key"):
-            self.assertNotIn(secret, logged)
+            self.assertNotIn(secret, logged + str(caught.exception))
 
 
 class EchoConnection(FakeConnection):

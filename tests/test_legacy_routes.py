@@ -10,12 +10,14 @@ Run from the repository root:
     python -m unittest discover -s tests -p "test_legacy_routes.py"
 """
 
+import json
 import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 import httpx
+import openai
 
 import main
 from api import openAI as openai_route
@@ -92,10 +94,49 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await tokens(f"Hello {path}"), 123)
                 with self.subTest(path=path, case="answer from the cache"):
                     self.assertEqual(await tokens(f"Hello {path}"), 0)
-                with self.subTest(path=path, case="OpenAI failed"):
-                    create.side_effect = RuntimeError("synthetic")
-                    self.assertEqual(await tokens(f"Fail {path}"), 0)
-                    create.side_effect = None
+
+    async def test_a_failed_answer_is_an_error_and_never_repeats_the_input(self):
+        """FloBrain turns these codes into its own error; it used to receive 200 and the whole prompt."""
+        request = httpx.Request("POST", "https://provider.test")
+        cases = [
+            (openai.APITimeoutError(request), 504),
+            (openai.APIConnectionError(request=request), 503),
+            (openai.RateLimitError("SECRET", response=httpx.Response(429, request=request), body=None), 503),
+            (openai.InternalServerError("SECRET", response=httpx.Response(503, request=request), body=None), 503),
+            (openai.AuthenticationError("SECRET", response=httpx.Response(401, request=request), body=None), 502),
+            (RuntimeError("SECRET"), 502),
+        ]
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-provider-key-redacted"}):
+            service = UltraFastOpenAIService()
+        for path, route in (("/process", process_route), ("/openAI", openai_route)):
+            for error, status in cases:
+                create = mock.AsyncMock(side_effect=error)
+                service._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+                with self.subTest(path=path, error=type(error).__name__), \
+                        mock.patch.object(route, "get_ultra_fast_service", return_value=service):
+                    response = await self.request("POST", path, data={"text_input": "PROMPT system text"})
+                    self.assertEqual((response.status_code, response.json()),
+                                     (status, {"detail": "The AI service is temporarily unavailable."}))
+
+    async def test_failed_transcription_and_empty_answers_are_errors_too(self):
+        request = httpx.Request("POST", "https://provider.test")
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-provider-key-redacted"}):
+            service = UltraFastOpenAIService()
+        empty = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=""))], usage=None)
+        create = mock.AsyncMock(return_value=empty)
+        transcribe = mock.AsyncMock(side_effect=openai.APITimeoutError(request))
+        service._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+                                          audio=SimpleNamespace(transcriptions=SimpleNamespace(create=transcribe)))
+        for path, route in (("/process", process_route), ("/openAI", openai_route)):
+            with mock.patch.object(route, "get_ultra_fast_service", return_value=service):
+                spoken = await self.request("POST", path, files={"audio_file": ("a.wav", b"RIFF", "audio/wav")})
+                self.assertEqual(spoken.status_code, 504, path)
+                with mock.patch.object(service, "transcribe_audio", side_effect=json.JSONDecodeError("SECRET", "SECRET", 0)):
+                    broken = await self.request("POST", path, files={"audio_file": ("a.wav", b"RIFF", "audio/wav")})
+                self.assertEqual((broken.status_code, broken.json()), (502, {"detail": "The AI service is temporarily unavailable."}))
+                for _ in range(2):  # an empty answer is not remembered
+                    self.assertEqual((await self.request("POST", path, data={"text_input": f"Empty {path}"})).status_code, 502)
+        self.assertEqual(create.await_count, 4)
 
     async def test_health_docs_and_openapi(self):
         self.assertEqual((await self.request("GET", "/health")).json(), {"status": "healthy"})
