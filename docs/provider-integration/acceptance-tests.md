@@ -537,13 +537,15 @@ Not covered: no real backend, HTTPS, staging settings or OpenAI call. Values for
 | Item | Detail |
 | --- | --- |
 | Task / owner / scope | Memory routes (M4) with the fixes from the review of pull request 42, and access, search, export, deletion and the ChatGPT and Claude readers (M2, a library no route uses). Asked for by Ahsan; not part of TC-01 to TC-14 |
-| Commands | `python -m unittest discover -s tests/provider_integration -p "test_*.py"`, `python -m unittest discover -s tests -p "test_*.py"`, `python -m pytest tests/florouter tests/flobench` |
-| Result | 743 service and memory tests passed, 8 skipped (7 need FloRouter's packages and passed in its own environment, 1 needs Postgres); FloRouter 382 passed, 1 skipped; FloBench 766 passed |
-| Postgres | The access, records and search tests passed on PostgreSQL 15.20 with pgvector 1.0.0, with psycopg 3 and with psycopg2 (76 tests, none skipped). CI does not have this database |
-| Integration | M2 ran against a local copy of FloBrain `feat/memory-s0-scaffold` (`4f9fb617`) with its models and `MemoryDomainService`: 4 scenarios passed. That test is not in this repository |
-| Mutation | 108 deliberate breaks of the new code, all noticed. Nine were missed at first and those tests were strengthened |
+| Commands | `python -m unittest discover -s tests/provider_integration -p "test_*.py"`, every `tests/test_*.py` on its own with `python -m unittest discover -s tests -p <file>`, as in `.github/workflows/tests.yml`, and `python -m pytest tests/florouter tests/flobench` |
+| Result | 772 service and memory tests passed, 8 skipped (7 need FloRouter's packages and passed in its own environment, 1 needs Postgres); FloRouter 382 passed, 1 skipped; FloBench 766 passed |
+| Postgres | The access, records and search tests passed on PostgreSQL 15.20 with pgvector 1.0.0, with psycopg 3 and with psycopg2 (92 tests, none skipped). CI does not have this database |
+| Integration | M2 ran against a local copy of FloBrain `feat/memory-s0-scaffold` (`4f9fb617`) with its models and `MemoryDomainService`: 5 scenarios passed. That test is not in this repository |
+| Search quality | The 35 sample questions on the real search with a stand-in embedding model: right answer among the first five for 79% on Postgres, 74% with keywords alone |
+| Mutation | 161 deliberate breaks of chosen places in the new code, all noticed. Ten were missed at first and those tests were strengthened. This is a sample, not every line |
+| Review | Nine AI agents reviewed the whole change on 2026-12-30: 43 findings, none refuted. Fixed with a test, or written down where another team has to act |
 
-Not covered: the real AI model, a real ChatGPT or Claude export, the real embedding model, real users, HTTPS. No independent reviewer yet.
+Not covered: the real AI model, a real ChatGPT or Claude export, the real embedding model, real users, HTTPS. No human reviewer yet.
 
 ### Documentation revision evidence
 
