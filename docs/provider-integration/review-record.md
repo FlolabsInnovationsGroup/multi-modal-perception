@@ -743,4 +743,7 @@ FloBrain's code (its main at `db39c60`) was compared with these routes, and its 
 - Replace the `gpt-4o-mini` models in the chat default and in the permitted targets, including those of saved keys.
 - Give chat the user, so it can choose the user's own key. Today it only looks for the platform key.
 
-**Open, for the lead and the backend owner:** whether a failed user key may ever be replaced by the company key (recommended: no, in line with the no-silent-switch rule), and whether chats on a user's own key count towards their monthly limit.
+**Decided by the lead (2026-12-31), for the backend owner to build:**
+
+- If a user's own key fails, FloBrain shows the user an error. It never uses the company key instead. This service already never switches keys.
+- Chats on a user's own key do not count towards the user's monthly limit, because the user pays OpenAI for them. Suggested to the backend owner, not decided: still record their tokens, marked as the user's own key, so the usage page stays complete.
