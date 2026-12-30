@@ -13,15 +13,24 @@
 
 model_list:
 
-  # MiniCPM-V 4.6: disabled until the GPU server exists. Uncomment only when
-  # MINICPM_BASE_URL and MINICPM_API_KEY are both set. With them empty, LiteLLM
-  # 1.108.8 sends the request to api.openai.com with OPENAI_API_KEY; with only the
-  # key empty, it sends OPENAI_API_KEY to the MiniCPM server (PR #38 review).
+  # MiniCPM-V 4.6: off until the GPU server exists. To switch it on, set MINICPM_BASE_URL and
+  # MINICPM_API_KEY, then uncomment the lines between the marks here AND in
+  # florouter/config/pool.yaml. Checked with LiteLLM 1.108.8 against a fake server:
+  #   - with an empty MINICPM_BASE_URL it calls api.openai.com. run_litellm.py refuses to
+  #     start like that, and docker-compose.yml fills in an address that reaches nobody;
+  #   - hosted_vllm, unlike openai, never sends OPENAI_API_KEY when MINICPM_API_KEY is empty;
+  #   - without the last three lines it would try a failing GPU four times and wait 600 s.
+  #     40 s is less than the bridge waits (services/minicpm_florouter.py).
+  # >>> minicpm
   # - model_name: "minicpm-v-4.6"
   #   litellm_params:
-  #     model: "openai/openbmb/MiniCPM-V-4.6"
+  #     model: "hosted_vllm/openbmb/MiniCPM-V-4.6"
   #     api_base: os.environ/MINICPM_BASE_URL
   #     api_key: os.environ/MINICPM_API_KEY
+  #     timeout: 40
+  #     num_retries: 0
+  #     max_retries: 0
+  # <<< minicpm
 
   - model_name: "openai/*"
     litellm_params:

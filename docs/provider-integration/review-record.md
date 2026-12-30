@@ -722,3 +722,10 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decided by the lead (2026-12-25):** `/process` and `/openAI` return `total_tokens` next to `result`, `model` and `file_type`. The field was built in September and lost in a merge (6a45011), so FloBrain would have recorded 0 tokens for every chat.
 
 - **Correction:** the B6 check above says `main` returned `total_tokens`. The service counted it, but the reply never contained it.
+
+## MiniCPM route `/minicpm/invoke` — decision pending, 2026-12-30
+
+**Not decided yet.** The route spends the company's FloRouter key and is outside the provider-integration scope, so it needs the owner's decision before anybody switches it on. The code is prepared so that merging alone opens nothing: the route exists only with `MINICPM_ENABLED=true`. The route guard test lists it so that the check stays exact; that is not an approval.
+
+- **To decide:** whether the backend may call this route; whether 4 requests at once and 30 a minute are right; who counts usage per user.
+- **Decision, name and date:** open.

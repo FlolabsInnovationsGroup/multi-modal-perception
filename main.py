@@ -6,6 +6,7 @@ Standalone speech routes accept raw recordings or JSON text.
 """
 from fastapi import FastAPI
 import logging
+import os
 
 from dotenv import load_dotenv
 
@@ -15,6 +16,7 @@ load_dotenv()
 
 from api import health, minicpm_route, openAI, process, provider_routes, speech  # noqa: E402
 from api.service_auth import ServiceKeyMiddleware  # noqa: E402
+from services.minicpm_florouter import is_enabled as minicpm_enabled  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 
@@ -37,8 +39,10 @@ app.include_router(speech.router, tags=["Speech"])
 # Each request needs the backend's signed token; without live settings they answer 503 and
 # never use a key.
 app.include_router(provider_routes.router, tags=["Provider integration"])
-# Opt-in MiniCPM route uses the existing service-key middleware, not BYOK.
-app.include_router(minicpm_route.router, tags=["MiniCPM (FloRouter)"])
+# MiniCPM through FloRouter: company key, protected by the service-key middleware. Off by
+# default (MINICPM_ENABLED), so deploying this code does not open the route.
+if minicpm_enabled(os.environ):
+    app.include_router(minicpm_route.router, tags=["MiniCPM (FloRouter)"])
 
 if __name__ == "__main__":
     import uvicorn

@@ -863,7 +863,6 @@ These are team responsibilities, not user roles implemented by this service.
 
 Named teammate assignments are not provided. The lead assigns humans to the suggested roles in the plan; AI must not invent names or commitments. Responsibility transfer does not remove security acceptance checks.
 
+### Independent MiniCPM FloRouter bridge, draft, 2026-12-30
 
-### Independent MiniCPM FloRouter bridge, local draft, 2026-12-20
-
-This is a **separate, opt-in company-key MiniCPM experiment**, not approval or completion of the T8.2 customer-key `/v1/route/suggest` → `/provider/invoke` contract. The latter remains unchanged. New implementation files: `services/minicpm_florouter.py`, `api/minicpm_route.py`, and route registration in `main.py`. Configuration: `florouter/config/pool.yaml`, `deploy/florouter/litellm.config.yaml` (entry commented out until the server exists), `deploy/florouter/.env.example`, and `deploy/florouter/docker-compose.yml`. Test: `tests/florouter/test_minicpm_bridge.py`, using the real FloRouter app with a mocked LiteLLM response. See `docs/minicpm-florouter-bridge.md` for the interface, security boundaries, evidence, risks and release gates. A real GPU endpoint, real LiteLLM/vLLM compatibility and the full provider regression suite are not verified; do not claim production readiness.
+This is a **separate, opt-in company-key MiniCPM experiment**, not approval or completion of the T8.2 customer-key `/v1/route/suggest` → `/provider/invoke` contract. The latter remains unchanged. It is switched off by default (`MINICPM_ENABLED`). Code: `services/minicpm_florouter.py`, `api/minicpm_route.py`, the switch in `main.py`. Tests: `tests/florouter/test_minicpm_bridge.py` (real FloRouter, mocked LiteLLM) and `tests/test_minicpm_switch.py`. Checked by hand with the real LiteLLM 1.108.8 and a fake MiniCPM server. Not verified: a real GPU server. See `docs/minicpm-florouter-bridge.md` for the interface, limits, evidence and release gates.

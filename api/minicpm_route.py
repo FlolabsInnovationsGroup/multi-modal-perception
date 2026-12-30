@@ -2,7 +2,8 @@
 
 POST /minicpm/invoke accepts bounded JSON: {text, image_data_url?, private?, max_tokens?}.
 The image must be an embedded data URL, not an external image URL. This endpoint
-uses a FloRouter application key, NOT a customer's provider credential.
+uses a FloRouter application key, NOT a customer's provider credential. main.py
+adds it only when MINICPM_ENABLED is "true". The reply has the fields of /process.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from schemas import PerceptionReply
 from services.minicpm_florouter import (
     MAX_REQUEST_BYTES,
     MAX_TEXT_LENGTH,
@@ -21,10 +23,12 @@ from services.minicpm_florouter import (
     MODEL_ALIAS,
     MiniCPMClient,
     MiniCPMError,
+    MiniCPMLimits,
     MiniCPMSettings,
 )
 
 router = APIRouter()
+limits = MiniCPMLimits()
 
 
 class MiniCPMInput(BaseModel):
@@ -42,23 +46,29 @@ def _error(exc: MiniCPMError) -> JSONResponse:
 @router.post("/minicpm/invoke")
 async def invoke_minicpm(request: Request):
     """Forward one explicit model request. This route does not change /process."""
+    try:
+        with limits.slot(os.environ):        # before the body is read: a refused upload costs nothing
+            return await _answer(request)
+    except MiniCPMError as exc:
+        return _error(exc)
+
+
+async def _answer(request: Request) -> PerceptionReply:
     chunks = bytearray()
     async for part in request.stream():
         chunks.extend(part)
         if len(chunks) > MAX_REQUEST_BYTES:
-            return _error(MiniCPMError("request_too_large", 413))
+            raise MiniCPMError("request_too_large", 413)
     try:
         body = json.loads(chunks)
         args = MiniCPMInput.model_validate(body)
     except (ValueError, TypeError, RecursionError, ValidationError):
         # RecursionError: very deeply nested JSON must be a 422, not a 500.
-        return _error(MiniCPMError("invalid_request", 422))
-    try:
-        settings = MiniCPMSettings.from_env(os.environ)
-        answer, file_type = await MiniCPMClient(settings).generate(
-            text=args.text, image_data_url=args.image_data_url,
-            private=args.private, max_tokens=args.max_tokens,
-        )
-    except MiniCPMError as exc:
-        return _error(exc)
-    return {"result": answer, "model": MODEL_ALIAS, "file_type": file_type}
+        raise MiniCPMError("invalid_request", 422) from None
+    settings = MiniCPMSettings.from_env(os.environ)
+    answer = await MiniCPMClient(settings).generate(
+        text=args.text, image_data_url=args.image_data_url,
+        private=args.private, max_tokens=args.max_tokens,
+    )
+    return PerceptionReply(result=answer.text, model=MODEL_ALIAS, file_type=answer.file_type,
+                           total_tokens=answer.total_tokens)
