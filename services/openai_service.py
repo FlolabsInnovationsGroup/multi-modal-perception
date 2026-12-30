@@ -7,7 +7,7 @@ import os
 import re
 import time
 import wave
-from typing import Dict, Optional
+from typing import Dict, NamedTuple, Optional
 
 from openai import AsyncOpenAI, OpenAIError
 from websockets.exceptions import WebSocketException
@@ -59,6 +59,14 @@ SYNTHESIS_INSTRUCTIONS = (
 )
 
 
+class TokenUsage(NamedTuple):
+    """What OpenAI reported for one chat answer. All 0 when nothing was used or reported."""
+
+    total_tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
 class SpeechSynthesisError(Exception):
     """A failed synthesis. `reason` is one of a fixed set of words, safe to log."""
 
@@ -89,10 +97,10 @@ class UltraFastOpenAIService:
         self._cache: Dict[str, str] = {}
         self._lock = asyncio.Lock()
 
-    async def generate_response(self, user_message: str) -> tuple[str, int]:
+    async def generate_response(self, user_message: str) -> tuple[str, TokenUsage]:
         normalized = user_message.strip()
         if not normalized:
-            return "", 0
+            return "", TokenUsage()
 
         cache_key = normalized.lower()
         start = time.monotonic()
@@ -100,7 +108,7 @@ class UltraFastOpenAIService:
         cached = self._cache.get(cache_key)
         if cached is not None:
             elapsed_ms = (time.monotonic() - start) * 1000
-            return cached, 0
+            return cached, TokenUsage()
 
         try:
             response = await self._client.chat.completions.create(
@@ -113,19 +121,25 @@ class UltraFastOpenAIService:
             )
 
             content = (response.choices[0].message.content or "").strip()
-            total_tokens = response.usage.total_tokens if response.usage else 0
+            usage = TokenUsage()
+            if response.usage:
+                usage = TokenUsage(
+                    total_tokens=response.usage.total_tokens,
+                    prompt_tokens=response.usage.prompt_tokens,
+                    completion_tokens=response.usage.completion_tokens,
+                )
 
             async with self._lock:
                 self._cache[cache_key] = content
 
             elapsed_ms = (time.monotonic() - start) * 1000
 
-            return content, total_tokens
+            return content, usage
 
         except Exception as exc:  # noqa: BLE001
             # Only the error type: never the input, the answer or the provider's message.
             logger.warning("Chat generation failed: %s", type(exc).__name__)
-            return f"Perception system temporarily unavailable. Echoing input: {normalized}", 0
+            return f"Perception system temporarily unavailable. Echoing input: {normalized}", TokenUsage()
 
     async def transcribe_audio(
         self,
@@ -211,7 +225,7 @@ class UltraFastOpenAIService:
         text_input: str,
         audio_bytes: bytes,
         audio_filename: str = "audio.wav",
-    ) -> tuple[str, int]:
+    ) -> tuple[str, TokenUsage]:
         normalized_text = (text_input or "").strip()
         transcript = await self.transcribe_audio(audio_bytes, audio_filename)
 

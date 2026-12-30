@@ -175,11 +175,23 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | Mutation | No read-back check: 2 failures. Text output allowed: 1. Error events ignored: 2. Response status not checked: 3. No size cap: 1. WebSocket errors not caught: 3 errors |
 | Not covered | A real call (needs a working company key; separate approval). How often the read-back check refuses good text, measured on that call. OpenAI does not state Realtime data retention (S-5). Customer-key synthesis stays deferred |
 
+### `prompt_tokens` and `completion_tokens` in `/process` and `/openAI` evidence — 2026-12-30
+
+| Item | Detail |
+| --- | --- |
+| Scope | Both old routes also return OpenAI's separate question (`prompt_tokens`) and answer (`completion_tokens`) counts. Two added fields; `result`, `model`, `file_type` and `total_tokens` are unchanged. Approved by Mani on 2026-12-30 |
+| Reason | FloBrain's usage chart draws these two numbers and was empty: its PR #418 saves both as 0 because this service sent only the total. A cost estimate needs them too, because question and answer tokens have different prices |
+| Change | `generate_response` returns a `TokenUsage` with the three counts instead of one number; `PerceptionReply` requires all three. All 0 when the answer comes from the cache, OpenAI fails, or OpenAI reports no usage. `PerceptionOutput` and the provider module are unchanged |
+| Files | `schemas.py`, `services/openai_service.py`, `api/process.py`, `api/openAI.py`, `README.md`; tests in `tests/test_legacy_routes.py`, `tests/test_openai_models.py`, `tests/test_review_fixes.py` and `tests/test_service_auth.py` |
+| Green | Old routes 3, models 7, review fixes 12, service key 15, `/synthesize` 15, provider integration 290 (7 skipped without PyYAML) |
+| Mutation | Each fails the tests: question and answer counts mixed up, one dropped in `/process`, one dropped in `/openAI`, one filtered out by the response model, no check for missing usage (found missing at first; the test now also checks the answer) |
+| Not covered | The live server. FloBrain must save the two numbers before its chart shows them. Audio transcription is still not in the counts |
+
 ### `total_tokens` in `/process` and `/openAI` evidence — 2026-12-25
 
 | Item | Detail |
 | --- | --- |
-| Scope | Both old routes return `total_tokens` again, which FloBrain records as usage. An added field; `result`, `model` and `file_type` are unchanged. Approved by Mani on 2026-12-25 after Ofon asked which fields to expect |
+| Scope | Both old routes return `total_tokens` again, which FloBrain records as usage since its PR #418 (merged 2026-12-28; not yet on the day of this change). An added field; `result`, `model` and `file_type` are unchanged. Approved by Mani on 2026-12-25 after Ofon asked which fields to expect |
 | Cause | ignatiusdork added the field in 9dc2eca (2026-09-21). The merge of `main` into that branch the same day (6a45011) dropped it, so it never reached `main`. The service kept counting; the routes left the number out |
 | Change | New `PerceptionReply` in `schemas.py` with a required `total_tokens`, used by both routes. `PerceptionOutput` and the provider module's three-field projection (C4) are unchanged. 0 when the answer comes from the cache, OpenAI fails, or OpenAI reports no usage |
 | Files | `schemas.py`, `api/process.py`, `api/openAI.py`, `README.md`; tests in `tests/test_legacy_routes.py` and `tests/test_service_auth.py` |

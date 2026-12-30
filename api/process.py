@@ -48,7 +48,7 @@ async def process_data(
             file_type = "text"
 
         ai_service = get_ultra_fast_service()
-        processed_string, total_tokens = await ai_service.generate_multimodal_response(
+        processed_string, usage = await ai_service.generate_multimodal_response(
             text_input=text_input,
             audio_bytes=audio_bytes,
             audio_filename=audio_filename,
@@ -58,7 +58,9 @@ async def process_data(
             result=processed_string,
             model=DEFAULT_MODEL,
             file_type=file_type,
-            total_tokens=total_tokens,
+            total_tokens=usage.total_tokens,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
         )
 
     except RuntimeError as config_error:

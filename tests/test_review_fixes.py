@@ -29,6 +29,7 @@ from api import process as process_route
 from services.openai_service import (
     SYNTHESIS_CHUNK_CHARS,
     SpeechSynthesisError,
+    TokenUsage,
     UltraFastOpenAIService,
     readback_matches,
     split_for_speech,
@@ -101,7 +102,7 @@ class ChatErrorLoggingTests(unittest.IsolatedAsyncioTestCase):
             root.setLevel(old_level)
         # The reply to FloBrain is unchanged (agreeing a status code is for the backend owner).
         self.assertTrue(result.startswith("Perception system temporarily unavailable."))
-        self.assertEqual(tokens, 0)
+        self.assertEqual(tokens, TokenUsage())
         self.assertIn("Chat generation failed: RuntimeError", handler.messages)
         logged = "\n".join(handler.messages)
         for secret in (PROVIDER_KEY, secret_text, "Incorrect API key"):
@@ -229,7 +230,7 @@ class UploadCapTests(unittest.IsolatedAsyncioTestCase):
         class FakeService:
             async def generate_multimodal_response(inner, **kwargs):
                 self.calls.append(kwargs)
-                return "Synthetic answer", 7
+                return "Synthetic answer", TokenUsage(7, 5, 2)
 
         for patcher in (mock.patch.dict(os.environ, {"MULTIMODAL_API_KEY": SERVICE_KEY}),
                         mock.patch.object(process_route, "get_ultra_fast_service", return_value=FakeService()),

@@ -722,3 +722,10 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decided by the lead (2026-12-25):** `/process` and `/openAI` return `total_tokens` next to `result`, `model` and `file_type`. The field was built in September and lost in a merge (6a45011), so FloBrain would have recorded 0 tokens for every chat.
 
 - **Correction:** the B6 check above says `main` returned `total_tokens`. The service counted it, but the reply never contained it.
+- **Correction (2026-12-30):** on 2026-12-25 FloBrain's `main` did not record usage yet. Its PR #418, merged on 2026-12-28, does.
+
+## Separate question and answer token counts — 2026-12-30
+
+**Decided by the lead (2026-12-30):** `/process` and `/openAI` also return `prompt_tokens` and `completion_tokens`, the names FloBrain's usage records already use. `total_tokens` stays, so FloBrain keeps working without a change.
+
+- **For the backend owner:** save the two numbers in `record_chat_usage` and the usage summaries, which write 0 today.
