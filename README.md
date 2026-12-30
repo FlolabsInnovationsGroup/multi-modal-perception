@@ -22,7 +22,7 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | --- | --- |
 | `main.py` | FastAPI setup; mounts health/process/OpenAI/speech/provider routers |
 | `api/health.py` | Health route |
-| `api/process.py`, `api/openAI.py` | Multipart text/audio processing; protected only by the short-term `MULTIMODAL_API_KEY` check below |
+| `api/process.py`, `api/openAI.py` | Multipart text/audio processing, and pictures on `/process`; protected only by the short-term `MULTIMODAL_API_KEY` check below |
 | `api/speech.py` | Speech routes `POST /transcribe` (raw audio to text) and `POST /synthesize` (text to WAV); use the process-global `OPENAI_API_KEY`; protected by the short-term key check |
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
@@ -31,7 +31,7 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
 | `docs/` | Current feature requirements, contracts, plan, tests, review record, and historical references |
 
-Both processing routes accept optional `text_input` and `audio_file`; at least one non-empty input is required. Audio is transcribed before generation. Returned `file_type` is text or audio for these routes; schema enumeration also includes image/video but these routes do not thereby implement those inputs.
+Both processing routes accept optional `text_input` and `audio_file`; at least one non-empty input is required. Since 2026-12-31 `/process` also accepts up to 20 pictures, each sent as an `image_files` part (PNG, JPEG, WEBP or GIF, recognised by content; at most 10 MB each and 20 MB together; 415 or 413 otherwise), and then returns `file_type` `image`. One refused picture refuses the request. Pictures without text are described. Answers about pictures are never cached. Audio is transcribed before generation. Without a picture, `file_type` is text or audio; the schema also lists video, which no route implements.
 
 Known risks: shared credential-bearing client, cross-request content cache, raw exception logging, unbounded audio read, and successful-looking input echo on provider failure. These must not become the new credential path. No production-ready BYOK or backend-auth integration is claimed.
 

@@ -72,7 +72,8 @@ class LegacyRouteTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=path, case="missing input"):
                 response = await self.request("POST", path, data={})
                 self.assertEqual(response.status_code, 422, response.text)
-                self.assertEqual(response.json()["detail"], "Provide at least one of text_input or audio_file.")
+                accepted = "text_input, audio_file or image_files" if path == "/process" else "text_input or audio_file"
+                self.assertEqual(response.json()["detail"], f"Provide at least one of {accepted}.")
 
     async def test_token_counts_are_what_openai_reported(self):
         """Through the real service: its counts on a new answer, 0 when nothing was used."""
