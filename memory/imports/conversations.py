@@ -11,6 +11,7 @@ from abc import abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,14 +48,26 @@ class ConversationsAdapter(BaseMemoryAdapter):
     """A subclass says how to recognise and read one conversation."""
 
     marker: str  # the key only this provider's conversations have
+    title_key: str
+    time_keys: tuple[str, str]  # created, updated
+    read_time: Callable[[object], datetime]  # raises ``ValueError`` or ``OverflowError``
 
     def __init__(self, settings: MemorySettings | None = None) -> None:
         self._max_chars = (settings or MemorySettings.from_env()).import_max_file_mb * 1024 * 1024
         self._marker = re.compile(rb'"' + self.marker.encode() + rb'"\s*:')
 
     @abstractmethod
-    def _conversation(self, item: dict[str, Any], found: Counter) -> tuple[str, str, list[NormalizedMessage]]:
-        """``(id, title, messages)``, first message first. Raises ``ValueError`` when it cannot be read."""
+    def _conversation(self, item: dict[str, Any], found: Counter) -> tuple[str, list[NormalizedMessage]]:
+        """``(id, messages)``, first message first. Raises ``ValueError`` when it cannot be read."""
+
+    def _moment(self, value: object, found: Counter) -> datetime | None:
+        if value is None:
+            return None
+        try:
+            return self.read_time(value)
+        except (ValueError, OverflowError):
+            found["unreadable_time"] += 1
+            return None
 
     def detect(self, entries: Sequence[str], peek: Callable[[str, int], bytes]) -> bool:
         for entry in entries:
@@ -163,7 +176,7 @@ class ConversationsAdapter(BaseMemoryAdapter):
         try:
             with path.open(encoding="utf-8-sig", errors="replace") as file:
                 for item in read_array(file, self._max_chars):
-                    record = self._record(item, found)
+                    record = self._record(item, entry, found)
                     if record is None:
                         continue
                     if record.record_id in seen or record.record_id in here:
@@ -174,16 +187,20 @@ class ConversationsAdapter(BaseMemoryAdapter):
         except OSError:
             raise Refused("unreadable_file") from None
 
-    def _record(self, item: object, found: Counter) -> NormalizedRecord | None:
+    def _record(self, item: object, entry: str, found: Counter) -> NormalizedRecord | None:
         if not isinstance(item, dict) or self.marker not in item:
             found["not_a_conversation"] += 1
             return None
         try:
-            record_id, title, messages = self._conversation(item, found)
+            record_id, messages = self._conversation(item, found)
         except ValueError:
             found["malformed_conversation"] += 1
             return None
         if not messages:
             found["conversation_without_text"] += 1
             return None
-        return NormalizedRecord(record_id, self.provider, tuple(messages), title)
+        title = item.get(self.title_key)
+        created, updated = (self._moment(item.get(key), found) for key in self.time_keys)
+        return NormalizedRecord(
+            record_id, self.provider, tuple(messages), clean(title) if isinstance(title, str) else "", created, updated, entry
+        )

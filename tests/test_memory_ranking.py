@@ -204,7 +204,7 @@ class QuestionSetTests(unittest.TestCase):
             return {"scores": [{"ref": i["ref"], "score": float(i["text"] in answers[sent["question"]])} for i in sent["items"]]}
 
         async def run_all():
-            return [await measure("keywords only", self.keyword_search, self.questions),
+            return [await measure("shared words (stand-in)", self.keyword_search, self.questions),
                     await measure("plus rerank", self.reranked(FakeModel(respond)), self.questions),
                     await measure("rerank down", self.reranked(FakeModel(lambda user: ModelUnavailable("down"))), self.questions)]
 

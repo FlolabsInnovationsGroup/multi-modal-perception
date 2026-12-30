@@ -420,6 +420,27 @@ class FinalReviewTests(RouteTests):
                 self.assert_error(await self.post(path, body, fake), 503, "not_configured")
             self.assertEqual(len(fake.calls), 3)
 
+    async def test_a_long_tool_message_does_not_count(self):
+        """It is never sent, so it must not make a conversation too large for ever."""
+        fake = quoting("I like tea")
+        chat = conversation(message("I like tea"), message("word " * 60_000, "tool", "m-2"), message("Nice", "assistant", "m-3"))
+        response = await self.post("import", {"records": [chat], "policy": POLICY}, fake)
+        self.assertEqual((response.status_code, len(fake.calls)), (200, 1), response.text[:200])
+
+    async def test_a_setting_the_model_refuses_is_a_setup_problem(self):
+        def refused(**details):
+            return openai.BadRequestError("SECRET", response=httpx.Response(400, request=REQUEST), body=details)
+
+        bodies = {
+            "capture": {"chat_id": "7", "message": message("I moved to Lisbon in March."), "switch": {"enabled": True}, "policy": POLICY},
+            "extract": extract_body(), "summarise": {"turns": [{"turn_id": "1", "role": "user", "text": "Hi"}], "may_leave": True},
+        }
+        for path, body in bodies.items():
+            for details, status, code in (({"param": "temperature"}, 503, "not_configured"), ({"code": "unsupported_parameter"}, 503, "not_configured"),
+                                          ({"param": "messages"}, 502, "invalid_output"), ({}, 502, "invalid_output")):
+                with self.subTest(path=path, details=details):
+                    self.assert_error(await self.post(path, body, FakeOpenAI(lambda user: refused(**details))), status, code)
+
     async def test_a_caller_that_leaves_while_sending_is_not_a_crash(self):
         async def receive():
             return {"type": "http.disconnect"}

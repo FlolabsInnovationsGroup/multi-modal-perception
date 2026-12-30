@@ -19,12 +19,12 @@ from memory.records.deletion import (
 )
 from memory.records.export import ExportTooLarge, build_export, content_hash
 from memory.records.queries import (
-    InvalidRequest, MemoryFilter, create_memory, get_evidence, get_history, get_memory, list_memories, search_memories,
+    InvalidRequest, MemoryFilter, create_memory, from_json, get_evidence, get_history, get_memory, list_memories, search_memories,
     update_memory,
 )
 from memory.settings import MemorySettings
 from tests.memory_store import (
-    ANNA, BEN, CARL, NOW, RED, RED_SPACE, SPACES, FakeDirectory, FakeWriter, add_chunk, add_evidence, add_memory, add_turn,
+    ANNA, BEN, CARL, NOW, RED, RED_SPACE, SPACES, FakeDirectory, FakeWriter, add_candidate, add_chunk, add_evidence, add_memory, add_turn,
     insert, open_database,
 )
 
@@ -76,13 +76,22 @@ class ListTests(RecordsTests):
         self.remember("100% sure_thing", days=2)
         self.remember("x", subject="Lena", tags=["Kitchen"], days=3)
         self.remember("back\\slash", days=4)
+        self.remember("quoted", tags=['t"g', "ü\\"], days=5)
         for text, expected in (("green", ["Prefers GREEN tea"]), ("  Tea ", ["Prefers GREEN tea"]), ("lena", ["x"]), ("kitchen", ["x"]),
                                ("100%", ["100% sure_thing"]), ("0% s", ["100% sure_thing"]), ("sure_", ["100% sure_thing"]), ("e_t", ["100% sure_thing"]),
-                               ("k\\s", ["back\\slash"]), ("g%n", []), ("n_t", []), ("nothing", [])):
+                               ("k\\s", ["back\\slash"]), ("g%n", []), ("n_t", []), ("nothing", []),
+                               ("[", []), (",", []), ('"', ['quoted']), ('t"g', ["quoted"]), ("ü\\", ["quoted"])):
             with self.subTest(text=text):
                 self.assertEqual([row["value"] for row in search_memories(self.anna, self.db, text, now=NOW)], expected)
         with self.assertRaises(InvalidRequest):
             search_memories(self.anna, self.db, "  ", now=NOW)
+
+    def test_the_text_search_keeps_the_other_filters(self):
+        self.remember("tea one"), self.remember("tea two", kind="goal"), self.remember("tea three", tags=["b"])
+        self.remember("tea four", status="archived"), self.remember("tea five", category="health")
+        for wanted, expected in ((MemoryFilter(kinds=("goal",)), ["tea two"]), (MemoryFilter(tags=("b",)), ["tea three"]),
+                                 (MemoryFilter(statuses=("archived",)), ["tea four"]), (MemoryFilter(spaces=("health",)), ["tea five"])):
+            self.assertEqual([row["value"] for row in search_memories(self.anna, self.db, "tea", wanted, now=NOW)], expected)
 
     def test_pages(self):
         for number in range(7):
@@ -115,6 +124,10 @@ class ListTests(RecordsTests):
                 self.values(wanted)
             self.assertNotIn("SECRET", str(caught.exception))
 
+    def test_an_archived_memory_can_be_opened(self):
+        for status in ("archived", "superseded"):
+            self.assertEqual(get_memory(self.anna, self.db, self.remember(status, status=status), now=NOW)["value"], status)
+
     def test_one_memory_with_its_sources_and_history(self):
         memory_id = self.remember("tea", tags=["a"])
         add_evidence(self.db, memory_id, quote="I like tea")
@@ -144,6 +157,7 @@ class ChangeTests(RecordsTests):
         self.assertIsNotNone(self.embedding(memory_id))  # the text is the same
         changed = self.change(memory_id, {"value": "coffee"}, expected_version=2)
         self.assertEqual((changed["value"], changed["version"], self.embedding(memory_id)), ("coffee", 3, None))
+        self.assertEqual(self.writer.calls, [("update", ANNA)] * 2)
 
     def test_moving_to_another_area_keeps_the_vector(self):
         memory_id = self.remember("tea")
@@ -181,7 +195,7 @@ class ChangeTests(RecordsTests):
         memory_id = create_memory(self.anna, self.writer, claim, tags=["x"])
         self.assertEqual(get_memory(self.anna, self.db, memory_id, now=NOW)["value"], "tea")
         self.assertEqual(self.writer.calls, [("create", claim, ["x"], ANNA)])
-        for bad in ({**claim, "owner": "x"}, {**claim, "claim_type": "explicit"}, {"value": "tea"}, {**claim, "language": "x" * 9}, {**claim, "language": 5}):
+        for bad in ({**claim, "owner": "x"}, {**claim, "tags": ["x" * 100_000]}, {**claim, "tags": []}, {**claim, "claim_type": "explicit"}, {"value": "tea"}, {**claim, "language": "x" * 9}, {**claim, "language": 5}):
             with self.assertRaises(InvalidRequest):
                 create_memory(self.anna, self.writer, bad)
         # In a team only the lead: it is active at once, and a member may only propose (Ahsan, 2026-12-30).
@@ -237,6 +251,17 @@ class ExportTests(RecordsTests):
             self.export(settings=MemorySettings(export_max_memories=2))
         self.assertEqual(len(self.events), 1)
 
+    def test_the_event_and_the_export_belong_together(self):
+        self.remember("tea")
+
+        def fails(ctx, event_type, payload):
+            insert(self.db, "um_memory_events", space_id=str(ctx.space_id), event_type=event_type, payload="{}", created_at=NOW)
+            raise ConnectionError("down")
+
+        with self.assertRaises(ConnectionError):
+            build_export(self.anna, self.db, fails, now=NOW)
+        self.assertEqual(self.db.query("SELECT id FROM um_memory_events", {}), [])
+
     def test_a_long_list_reads_the_sources_in_parts(self):
         from memory.records import export
 
@@ -252,12 +277,38 @@ class DeletionTests(RecordsTests):
     def chunks(self, table="rt_history_chunks"):
         return sorted(row["text"] for row in self.db.query(f"SELECT text FROM {table}", {}))
 
+    def quoted(self):
+        """Which messages each candidate still quotes."""
+        rows = self.db.query("SELECT id, evidence FROM um_memory_candidates", {})
+        return {str(row["id"]): [item["message_id"] for item in from_json(row["evidence"])] for row in rows}
+
+    def test_deleted_words_leave_the_candidates_too(self):
+        """Without its source a candidate can only be rejected (Ahsan, 2026-12-30)."""
+        one, two, other = add_candidate(self.db, (50, 500)), add_candidate(self.db, (50, 500), (50, 501)), add_candidate(self.db, (51, 500))
+        forget_messages(self.db, "room", 50, [500])
+        forget_chat(self.db, "room", 50)  # a room with the same number as Anna's own chat
+        self.assertEqual(self.quoted(), {one: ["500"], two: ["500", "501"], other: ["500"]})
+        forget_messages(self.db, "brain", 50, ["500"])
+        self.assertEqual(self.quoted(), {one: [], two: ["501"], other: ["500"]})
+        forget_chat(self.db, "brain", 50)
+        self.assertEqual(self.quoted(), {one: [], two: [], other: ["500"]})
+
+    def test_one_id_as_text_deletes_nothing(self):
+        add_chunk(self.db, "rt_document_chunks", "file 3", document_id=3, owner_id=str(BEN))
+        add_turn(self.db, "turn 5", 5)
+        for call in (lambda: forget_documents(self.db, "35"), lambda: forget_messages(self.db, "brain", 50, "500"),
+                     lambda: forget_account(self.db, ANNA, SPACES[ANNA], "50")):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual((self.chunks("rt_document_chunks"), self.chunks()), (["file 3"], ["turn 5"]))
+
     def test_deleting_a_memory_leaves_the_chat_alone(self):
         """The memory, its vector and its quotes go; old chats stay as they are (Ahsan, 2026-12-30)."""
         memory_id, other = self.remember("tea"), self.remember("tea too")
         for owner in (memory_id, other):
             add_evidence(self.db, owner)
         add_turn(self.db, "I like tea", 500)
+        applied, waiting = add_candidate(self.db, (50, 500), status="applied", memory_id=memory_id), add_candidate(self.db, (50, 500))
         delete_memory(self.anna, self.db, self.writer, memory_id, now=NOW)
         row = self.db.query("SELECT status, embedding FROM um_memories WHERE id = %(id)s", {"id": memory_id})[0]
         self.assertEqual(row, {"status": "revoked", "embedding": None})
@@ -265,6 +316,8 @@ class DeletionTests(RecordsTests):
         self.assertEqual({str(row["memory_id"]): (row["quote"], row["retention_state"]) for row in quotes},
                          {memory_id: ("", "deleted"), other: ("QUOTE", "retained")})
         self.assertEqual((self.values(), self.chunks()), (["tea too"], ["I like tea"]))
+        self.assertEqual(self.quoted(), {applied: [], waiting: ["500"]})
+        self.assertEqual(self.writer.calls, [("revoke", ANNA)])
         with self.assertRaises(NotFound):
             delete_memory(self.anna, self.db, self.writer, memory_id, now=NOW)
 
@@ -343,14 +396,18 @@ class DeletionTests(RecordsTests):
             add_memory(self.db, SPACES[person], "tea")
             add_turn(self.db, f"turn {person}", 1, owner=person)
             add_chunk(self.db, "rt_document_chunks", f"file {person}", document_id=1, owner_id=str(person))
-        add_memory(self.db, RED_SPACE, "team tea")
+        team = add_memory(self.db, RED_SPACE, "team tea")
+        add_evidence(self.db, team, conversation_id="50"), add_evidence(self.db, team, conversation_id="60", quote="BEN SAID")
+        add_evidence(self.db, self.db.query("SELECT id FROM um_memories WHERE space_id = %(s)s", {"s": str(SPACES[ANNA])})[0]["id"], provider="claude")
         add_turn(self.db, "room", 1, owner=None, kind="room", room=7)
-        forget_account(self.db, ANNA, SPACES[ANNA])
+        forget_account(self.db, ANNA, SPACES[ANNA], [50])
         self.assertEqual((self.chunks(), self.chunks("rt_document_chunks")), (["room", f"turn {BEN}"], [f"file {BEN}"]))
         left = self.db.query("SELECT space_id FROM um_memories WHERE embedding IS NOT NULL OR search IS NOT NULL", {})
         self.assertEqual({str(row["space_id"]) for row in left}, {str(SPACES[BEN]), str(RED_SPACE)})
+        quotes = self.db.query("SELECT quote FROM um_source_evidence ORDER BY quote", {})
+        self.assertEqual([row["quote"] for row in quotes], ["", "", "BEN SAID"])  # the team memory stays, without Anna's words
         self.assertEqual(self.values(), [])
-        forget_account(self.db, BEN, None)
+        forget_account(self.db, BEN, None, [])
         self.assertEqual(self.chunks(), ["room"])
 
     def test_a_reader_other_than_the_user_cannot_use_the_users_screens(self):

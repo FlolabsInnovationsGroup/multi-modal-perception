@@ -547,6 +547,17 @@ class ReviewFindingTests(unittest.TestCase):
         with self.assertRaises(ExtractionRejected):  # too few to say so
             run(FakeExtractionClient(lambda user: ModelRefused("no")), [record(("user", "a"))])
 
+    def test_a_key_that_stops_working_does_not_cost_what_is_finished(self):
+        wrong = ModelMisconfigured("AuthenticationError")
+        with self.assertLogs("memory.extraction.service", "ERROR"):
+            self.assertEqual(self.outcomes([None, None, wrong], 6), ([None, None] + ["unavailable"] * 4, 3))
+        with self.assertRaises(ModelMisconfigured):  # wrong from the start
+            self.outcomes([wrong], 6)
+
+    def test_no_more_tags_than_the_memory_screen_takes(self):
+        client = answering(candidate("a boat", tags=["x" * 65, *map(str, range(30))]))
+        self.assertEqual(run(client, [record(("user", "a boat"))]).drafts[0].tags, tuple(map(str, range(20))))
+
     def test_what_is_finished_at_the_deadline_is_kept(self):
         now = [0.0]
 

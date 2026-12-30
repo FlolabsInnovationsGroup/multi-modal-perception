@@ -1,12 +1,13 @@
 """Data shapes of extraction, as pinned in the memory pack (03-CONTRACTS 5 and 6, 04-INTERFACES 4).
 
+The fields that only an import fills come last here, with defaults, so build records by field name.
 Added to the pack's shapes: ``space`` and ``space_is_new`` on a candidate, ``ChunkOutcome``,
 and ``ExtractionNotAllowed``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from memory.model import ModelUnavailable
@@ -19,6 +20,7 @@ class NormalizedMessage:
     text: str
     timestamp: datetime | None = None
     parent_id: str | None = None
+    metadata: dict = field(default_factory=dict, hash=False)  # extras of the provider, never used for permissions
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,10 @@ class NormalizedRecord:
     provider: str  # "chatgpt" | "claude" | "gemini" | "flobrain" | "other"
     messages: tuple[NormalizedMessage, ...]
     title: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    source_path: str = ""  # inside the export; may hold the user's own words, so never log it
+    diagnostics: tuple[str, ...] = ()  # the adapters here count for the whole export instead: see ArchiveManifest
 
 
 @dataclass(frozen=True)

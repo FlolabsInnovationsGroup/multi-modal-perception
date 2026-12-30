@@ -34,7 +34,7 @@ from memory.imports.base import (
     Checkpoint,
     UnsupportedFormat,
 )
-from memory.imports.files import Refused, clean, is_safe, iso_time, locate
+from memory.imports.files import MAX_JSON_PARTS, Refused, clean, is_safe, iso_time, locate
 from memory.settings import MemorySettings
 
 PEEK_BYTES = 4096  # enough for the first activity item
@@ -298,6 +298,8 @@ class GeminiAdapter(BaseMemoryAdapter):
         if not name.endswith(".json"):
             titles = b" ".join(match[1] for match in _HTML_PRODUCT.finditer(data)).lower()
             raise Refused("html_activity_file" if b"gemini" in titles else other)
+        if sum(map(data.count, (b",", b"[", b"{"))) > MAX_JSON_PARTS:
+            raise Refused("too_large_file")
         try:
             items = json.loads(data.decode("utf-8-sig", errors="replace"))
         except (ValueError, RecursionError):

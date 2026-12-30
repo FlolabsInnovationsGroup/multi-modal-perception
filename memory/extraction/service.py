@@ -67,7 +67,7 @@ class ExtractionService:
         and after ``extract_deadline_s``: what is finished by then was paid for and must not be lost.
 
         Raises ``ModelMisconfigured`` when no chunk can work: a wrong key, or a model that has refused
-        every request so far.
+        every request so far. When that starts in the middle, the rest is reported as unavailable.
         """
         async for outcome in self._run(records, policy, self._space_book(policy, spaces)):
             yield outcome
@@ -103,14 +103,20 @@ class ExtractionService:
         if not policy.allow_external_extraction or policy.default_sensitivity == "private_only":
             raise ExtractionNotAllowed("The policy does not allow sending this text to an external model.")
         outages = refusals = 0
-        answered = False
+        answered = broken = False
         limit, deadline = self._settings.outage_chunks, clock() + self._settings.extract_deadline_s
         for chunk in chunk_records(records, policy.max_chunk_tokens or self._settings.max_chunk_tokens):
-            if refusals >= limit or outages >= limit or clock() >= deadline:
+            if broken or refusals >= limit or outages >= limit or clock() >= deadline:
                 error = REFUSED if refusals >= limit else UNAVAILABLE
                 yield ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=error)
                 continue
-            outcome = await self._extract_chunk(chunk, policy, book)
+            try:
+                outcome = await self._extract_chunk(chunk, policy, book)
+            except ModelMisconfigured as exc:
+                if not answered:
+                    raise
+                logger.error("The memory model stopped working during an import: %s", exc)
+                broken, outcome = True, ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=UNAVAILABLE)
             outages = outages + 1 if outcome.error == UNAVAILABLE else 0
             refusals = refusals + 1 if outcome.error == REFUSED else 0
             answered = answered or outcome.error in (None, INVALID_OUTPUT)

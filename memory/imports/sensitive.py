@@ -52,38 +52,50 @@ _NAMED_KEY = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
+_BOLD_END = r"(?:[*_]{1,3}\s{1,3})?"  # "**Password:** x", as assistants write; the space tells it from "password: **x**"
+
 _PASSWORD = re.compile(
-    r"(?<!\b1)(?:passwords?|passwd|pwd|passcode|passphrase)(?![a-z])[\"'`*]{0,3}"
+    r"(?<!\b1)(?:passwords?|passwd|pwd|passcode|passphrase)(?![a-z])[\"'`*_]{0,3}"
     r"(?:\s{1,3}(?:for|to|on|of)\s(?:[^\n.,;:!?=]|\.(?=\S)){1,40}?)?"  # "password for the router is ..."
     r"\s{0,20}(?:=|:|\b(?:is|was)\b\s{0,3}:?)\s{0,3}(?:(?:now|still|just|currently)\s{1,3})?"
-    r"(?P<quote>[\"'`*\u201c\u2018]{0,3})(?P<value>[^\s\"'`*\u201d\u2019]{1,64})",
+    + _BOLD_END + r"(?P<quote>[\"'`*\u201c\u2018]{0,3})(?P<value>[^\s\"'`*\u201d\u2019]{1,64})",
     re.IGNORECASE,
 )
-# "password hunter2", "password's hunter2", "changed my password to hunter2", "pw: hunter2". Less clear than
-# "is", so the value must look like a password: see _looks_secret.
+# "password hunter2", "password's hunter2", "changed my password to hunter2", "pw is hunter2", "| Password | hunter2 |".
+# Less clear, so the value must look like a password: see _looks_secret.
 _LOOSE_PASSWORD = re.compile(
     r"\b(?:(?:password|passwd|passcode|passphrase|pwd)(?:'s)?(?P<clear>\s{0,3}[:=]\s{0,3}|\s{1,3}(?:to\s{1,3}|->\s{0,3}))"
+    r"|(?:passwords?|passwd|passcode|passphrase|pwd|pw|pass)[\"'`*_]{0,3}"
+    r"(?:\s{1,3}(?:is|are|as|will\s{1,3}be|should\s{1,3}be|-)\s{1,3}|\s{0,3}\|\s{0,3})"
     r"|(?:password|passwd|passcode|passphrase|pwd)(?:'s)?\s{1,3}"
-    r"|(?:pass|pw)(?P<short>\s{0,3}[:=]\s{0,3}))[\"'`*]{0,3}(?P<value>[^\s\"'`*]{5,64})",
+    r"|(?:pass|pw)(?P<short>\s{0,3}[:=]\s{0,3}))" + _BOLD_END + r"[\"'`*]{0,3}(?P<value>[^\s\"'`*]{5,64})",
+    re.IGNORECASE,
+)
+_PASSWORD_LAST = re.compile(  # "hunter2 is my wifi password"
+    r"(?<!\S)[\"'`*(]{0,3}(?P<value>[^\s\"'`*]{5,64})[\"'`*]{0,3}\s{1,3}(?:is|was)\s{1,3}(?:my|the|our|your)\s{1,3}(?:[\w-]{1,12}\s{1,3}){0,2}"
+    r"(?:password|passcode|passphrase|pwd|pw)\b(?!\s{1,3}(?:manager|app))",
     re.IGNORECASE,
 )
 _CODE = re.compile(
     r"\b(?:(?:my|the|your|our|his|her)\s{1,3}pin|(?:alarm|door|gate|entry|access|security|unlock|wi-?fi)\s{1,3}(?:\w{1,12}\s{1,3}){0,2}(?:code|key))\b"
-    r"[^\n.,?!]{0,40}?(?:\bis|:|=)\s{0,3}(?=\S{0,30}[0-9])[\w#*-]{3,32}",
+    r"[^\n.,?!]{0,40}?(?:\bis|:|=)\s{0,3}" + _BOLD_END + r"(?=\S{0,30}[0-9])[\w#*-]{3,32}",
     re.IGNORECASE,
 )
 _RECOVERY = re.compile(r"\b(?:recovery|seed|backup)\s{1,3}phrase\b[^a-z]{0,5}(?:is\b[^a-z]{0,5})?(?:[a-z]{3,8}[\s,]{1,3}){11}[a-z]{3,8}", re.IGNORECASE)
-_PROGRAM_CODE = re.compile(r"[A-Za-z_][\w.]{0,60}[(\[][)\]]?")  # getpass(), form["password"]: ends at the bracket or quote
-_PIN = re.compile(r"\b(?:pin|pin code|pin number|cvv|cvc)\s{0,3}(?:=|:|\bis\b)\s{0,3}[0-9]{3,8}\b", re.IGNORECASE)
+# getpass(), form["password"], which end at the bracket or quote, varchar(255), and names such as self.password.
+_PROGRAM_CODE = re.compile(
+    r"[A-Za-z_][\w.]{0,60}[(\[][)\]]?|n?(?:var)?char\([0-9]{1,5}|(?:self|this|request|settings|config|event\.target|process\.env|os\.environ)\.[A-Za-z_][\w.]{0,60}"
+)
+_PIN = re.compile(r"\b(?:pin|pin code|pin number|cvv|cvc)[*_]{0,3}\s{0,3}(?:=|:|\bis\b)[\s*_]{0,6}[0-9]{3,8}\b", re.IGNORECASE)
 _URL_LOGIN = re.compile(r"://[^\s:/@]{0,100}:[^\s/@]{1,100}@")
 # Words that follow "password is" or "password:" when no password is given.
 _NOT_A_PASSWORD = frozenset(
     """
-    about accepted already always automatically being better blank broken case changed compromised correct
-    different easy empty encrypted enough expired exposed false forgotten generated good gone hacked hard hashed
-    hidden important incorrect invalid known leaked locked long lost managed mandatory missing must needed never none
-    null okay only optional outdated please plain protected public random really rejected required reset safe same
-    saved secure sensitive sent short shown simple something stolen stored string strong supposed there true unique
+    about accepted already always automatically being better blank broken case case-sensitive changed checked compared
+    compromised correct created different easy empty encrypted enough entered expired exposed false forgotten generated good gone hacked hard hashed
+    hidden important incorrect invalid known leaked locked long longer lost managed mandatory missing must needed never none
+    null okay only optional outdated passed please plain protected public random really rejected required reset safe same
+    saved secure sensitive sent short shown simple something stolen stored string strong supposed there true typed unique
     unknown unsafe used user valid visible weak what when where which working written wrong your
     """.split()
 )
@@ -121,7 +133,7 @@ _PLAIN = str.maketrans(
     {chr(code + 0xFEE0): chr(code) for code in range(0x21, 0x7F)}
     | dict.fromkeys("\u2018\u2019", "'")
     | dict.fromkeys("\u201c\u201d", '"')
-    | dict.fromkeys("\u2010\u2011\u2012\u2013", "-")
+    | dict.fromkeys("\u2010\u2011\u2012\u2013\u2014", "-")
     | dict.fromkeys("\u00a0\u2007\u2009\u202f\u3000", " ")
 )
 
@@ -138,6 +150,8 @@ def _is_card(digits: str) -> bool:
 def _states_password(text: str) -> bool:
     for match in _PASSWORD.finditer(text):
         value = match["value"].rstrip(".,;:!?)")
+        if value.lower() == "password" and "=" in match[0]:  # program code: login(password=password)
+            continue
         if match["quote"] and len(value) >= _MIN_PASSWORD_LENGTH:
             return True
         if len(value) >= _MIN_PASSWORD_LENGTH and value.lower() not in _NOT_A_PASSWORD and not _PROGRAM_CODE.fullmatch(value):
@@ -146,6 +160,8 @@ def _states_password(text: str) -> bool:
         value = match["value"].rstrip(".,;:!?)")
         if _looks_secret(value) or ((match["clear"] or match["short"]) and value.isdecimal()):
             return True
+    if any(_looks_secret(match["value"]) for match in _PASSWORD_LAST.finditer(text)):
+        return True
     return any(pattern.search(text) for pattern in (_PIN, _CODE, _RECOVERY, _URL_LOGIN))
 
 

@@ -7,6 +7,7 @@ KINDS = ("preference", "decision", "goal", "project", "fact", "relationship", "c
 CLAIM_TYPES = ("explicit", "inferred", "assistant_suggested", "third_party", "hypothetical", "imported_summary")
 TEXT_LIMITS = {"subject": 255, "predicate": 255, "value": 4000}
 MAX_LANGUAGE_LENGTH = 8
+MAX_TAGS, MAX_TAG_LENGTH = 20, 64  # the memory screen (memory/records) refuses more
 
 _DOCUMENT_KEYS = {"schema_version", "chunk_id", "candidates"}
 _REQUIRED = {"kind", "subject", "predicate", "value", "claim_type", "confidence", "evidence"}
@@ -87,7 +88,7 @@ def _check_candidate(item: object, where: str) -> list[str]:
         if type(value) not in (int, float) or not 0 <= value <= 1:
             errors.append(f"{where}.confidence: must be 0 to 1")
     tags = item.get("tags", [])
-    if not isinstance(tags, list) or not all(_is_text(tag, 255) for tag in tags):
+    if not isinstance(tags, list) or len(tags) > MAX_TAGS or not all(_is_text(tag, MAX_TAG_LENGTH) for tag in tags):
         errors.append(f"{where}.tags: must be a list of text")
     # A bad "space" is not an error: spaces.py files the memory under "other".
     if "evidence" in item:
@@ -100,7 +101,7 @@ def _check_candidate(item: object, where: str) -> list[str]:
 
 
 def tidy(doc: object) -> object:
-    """Repair what does not touch the claim: one long language tag must not cost a whole answer."""
+    """Repair what does not touch the claim: a long language code or too many tags must not cost a whole answer."""
     for item in doc.get("candidates") or () if isinstance(doc, dict) and isinstance(doc.get("candidates"), list) else ():
         if not isinstance(item, dict):
             continue
@@ -109,7 +110,8 @@ def tidy(doc: object) -> object:
             main = language.strip().split("-")[0]
             item["language"] = main if 2 <= len(main) <= 3 and main.isalpha() else "en"
         if isinstance(item.get("tags"), list):
-            item["tags"] = [tag for tag in item["tags"] if not (isinstance(tag, str) and not _is_text(tag, 255))]
+            kept = [tag for tag in item["tags"] if not (isinstance(tag, str) and not _is_text(tag, MAX_TAG_LENGTH))]
+            item["tags"] = kept[:MAX_TAGS]
     return doc
 
 

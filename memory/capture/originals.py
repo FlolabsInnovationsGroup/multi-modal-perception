@@ -20,8 +20,6 @@ CHANGED = "changed"  # the message no longer holds the quote at that place
 NO_ROOM = "no_room"  # the quote does not fit in the token limit
 UNAVAILABLE = "unavailable"  # the store failed; trying again can work
 
-# "4,500", "12.5" and "12 500" are one number each.
-
 
 @dataclass(frozen=True)
 class SourceRef:

@@ -1,7 +1,8 @@
 """List, open, search and change memories inside one memory space (03-CONTRACTS 2.3 and 2.4).
 
-Reading is SQL here. Writing goes through ``MemoryWriter``, the one write service of the backend
-(seat M1): it locks the row, checks the version, writes the event and removes the old vector.
+Reading is SQL here. Memories are created, edited and revoked through ``MemoryWriter``, the one write service
+of the backend (seat M1): it locks the row, checks the version and writes the event. Only the vector, the
+stored quotes and the clean-up of a deleted account are written directly by seat M2's code.
 """
 
 from __future__ import annotations
@@ -14,9 +15,9 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from memory.access.context import APPROVE, DELETE, PROPOSE, READ, SEARCH, UPDATE, AuthContext, NotFound, require_scope
-from memory.access.filters import VISIBLE_STATUSES, Where, one_of, own_records
+from memory.access.filters import VISIBLE_STATUSES, Where, equals, one_of, own_records, own_space
 from memory.database import Database
-from memory.extraction.schema import KINDS, MAX_LANGUAGE_LENGTH, TEXT_LIMITS
+from memory.extraction.schema import KINDS, MAX_LANGUAGE_LENGTH, MAX_TAG_LENGTH, MAX_TAGS, TEXT_LIMITS
 from memory.extraction.spaces import MAX_NAME_LENGTH
 from memory.imports.files import is_storable
 from memory.settings import MemorySettings
@@ -30,7 +31,7 @@ EVIDENCE_COLUMNS = (
     "id", "provider", "source_record_id", "conversation_id", "message_id", "span_start", "span_end",
     "source_timestamp", "retention_state",
 )
-MAX_TAGS, MAX_TAG_LENGTH, MAX_QUERY_LENGTH, MAX_PAGE = 20, 64, 200, 1_000_000
+MAX_QUERY_LENGTH, MAX_PAGE = 200, 1_000_000
 
 
 class InvalidRequest(ValueError):
@@ -101,10 +102,10 @@ def conditions(ctx: AuthContext, wanted: MemoryFilter, now: datetime) -> Where:
     if wanted.text.strip():
         # % and _ are ordinary signs in what a user types.
         pattern = wanted.text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        fields = " OR ".join(
-            f"lower({column}) LIKE lower(%(pattern)s) ESCAPE '\\'" for column in ("subject", "predicate", "value", "tags::text")
-        )
-        where &= Where(f"({fields})", {"pattern": f"%{pattern}%"})
+        match = "lower({}) LIKE lower(%(pattern)s) ESCAPE '\\'"
+        fields = " OR ".join(match.format(column) for column in ("subject", "predicate", "value"))
+        tags = f"EXISTS (SELECT 1 FROM jsonb_array_elements_text(tags) AS tag WHERE {match.format('tag')})"
+        where &= Where(f"({fields} OR {tags})", {"pattern": f"%{pattern}%"})
     return where
 
 
@@ -189,10 +190,11 @@ def get_evidence(ctx: AuthContext, db: Database, memory_id: object, *, now: date
 def get_history(ctx: AuthContext, db: Database, memory_id: object, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """What happened to a memory, oldest first: ids and field names, never its text."""
     memory = get_memory(ctx, db, memory_id, now=now)
+    where = own_space(ctx) & equals("memory_id", str(memory["id"]))
     rows = db.query(
         "SELECT id, event_type, actor_id, payload, created_at FROM um_memory_events "
-        "WHERE space_id = %(space_id)s AND memory_id = %(memory_id)s ORDER BY id",
-        {"space_id": str(ctx.space_id), "memory_id": str(memory["id"])},
+        f"WHERE {where.sql} ORDER BY id",
+        where.params,
     )
     return [{**row, "payload": from_json(row["payload"])} for row in rows]
 
@@ -238,7 +240,7 @@ def create_memory(
     """A memory the user typed in. It is active at once, so in a team it needs the right to approve too."""
     require_scope(ctx, PROPOSE)
     require_scope(ctx, APPROVE)
-    if not {"kind", *TEXT_LIMITS} <= claim.keys():
+    if not {"kind", *TEXT_LIMITS} <= claim.keys() or "tags" in claim:  # tags have an argument of their own
         raise InvalidRequest("claim")
     language = claim.get("language", "en")
     if not _is_text(language, MAX_LANGUAGE_LENGTH):

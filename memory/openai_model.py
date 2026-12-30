@@ -20,6 +20,10 @@ from memory.model import ModelMisconfigured, ModelRefused, ModelUnavailable
 
 logger = logging.getLogger(__name__)
 
+# A 400 about one of these is about our settings, not about the text: no request will work.
+_SETTING_CODES = frozenset({"unsupported_parameter", "unsupported_value", "model_not_found"})
+_SETTINGS = frozenset({"model", "temperature", "reasoning_effort", "max_completion_tokens", "response_format", "store"})
+
 
 class OpenAIJsonModel:
     """Make one per request: ``total_tokens`` then holds what the request cost.
@@ -45,7 +49,9 @@ class OpenAIJsonModel:
                 timeout=timeout_s,
                 **self._options,
             )
-        except (BadRequestError, UnprocessableEntityError):
+        except (BadRequestError, UnprocessableEntityError) as exc:
+            if exc.code in _SETTING_CODES or exc.param in _SETTINGS:
+                raise ModelMisconfigured(type(exc).__name__) from None
             raise ModelRefused("the model refused the request") from None
         except (AuthenticationError, PermissionDeniedError, NotFoundError) as exc:
             raise ModelMisconfigured(type(exc).__name__) from None

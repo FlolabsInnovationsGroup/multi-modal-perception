@@ -148,7 +148,8 @@ async def summarise_block(
     if len(turns) > settings.summary_max_turns:
         raise SummaryRejected("The block has too many turns.")
     # Very long turns are cut, longest first; otherwise a block could be too large on every retry.
-    turns = [replace(turn, text=_without_secret(turn.text)) for turn in turns]  # before anything is cut
+    # Before anything is cut; in a thread, because long turns take a moment and other requests must go on.
+    turns = await asyncio.to_thread(lambda given: [replace(turn, text=_without_secret(turn.text)) for turn in given], turns)
     turns = squeeze(turns[::-1], settings.summary_input_tokens)[::-1]
     if len(turns) != len(ids):
         raise SummaryRejected("The block is too large to summarise.")

@@ -12,6 +12,8 @@ from typing import Any, TextIO
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # not valid in UTF-8 text columns
 _SPACE = re.compile(r"[ \t\r\n]*")
 _BLOCK = 1024 * 1024
+# Lists and objects take far more memory than their text: 50 MB of "[],[],[]" would become more than 1 GB.
+MAX_JSON_PARTS = 3_000_000
 
 
 class Refused(Exception):
@@ -58,7 +60,8 @@ def iso_time(value: object) -> datetime:
 def read_array(file: TextIO, max_item_chars: int) -> Iterator[Any]:
     """The items of one JSON list, one after another, so that a large export never fills the memory.
 
-    Raises ``Refused`` when the file is not one complete list, or when one item is longer than allowed.
+    Raises ``Refused`` when the file is not one complete list, or when one item is longer than allowed
+    or has far too many parts.
     Items before the broken place have been yielded by then: count first, use later.
     """
     decoder = json.JSONDecoder()
@@ -69,6 +72,8 @@ def read_array(file: TextIO, max_item_chars: int) -> Iterator[Any]:
         # At least doubling what is held keeps the repeated reading of a long item in line with its length.
         block = file.read(max(_BLOCK, len(text) - place))
         text, place, ended = text[place:] + block, 0, not block
+        if len(text) > MAX_JSON_PARTS and sum(map(text.count, ",[{")) > MAX_JSON_PARTS:
+            raise Refused("too_large_conversation")
 
     def next_sign() -> str:
         nonlocal place

@@ -36,6 +36,9 @@ CREATE TABLE um_source_evidence (
   id {uuid} PRIMARY KEY, memory_id {uuid} NOT NULL, import_job_id {uuid}, provider text NOT NULL, source_record_id text NOT NULL,
   conversation_id text NOT NULL, message_id text NOT NULL, span_start integer, span_end integer, quote text NOT NULL,
   source_timestamp {time}, retention_state text NOT NULL);
+CREATE TABLE um_memory_candidates (
+  id {uuid} PRIMARY KEY, space_id {uuid} NOT NULL, status text NOT NULL, value text NOT NULL, evidence {json} NOT NULL,
+  committed_memory_id {uuid});
 CREATE TABLE um_memory_events (
   id {serial}, space_id {uuid} NOT NULL, event_type text NOT NULL, actor_id {uuid}, memory_id {uuid}, payload {json} NOT NULL,
   created_at {time} NOT NULL);
@@ -75,6 +78,14 @@ def _rank(search, words):
     return score
 
 
+def _contains(held, wanted):
+    """``@>`` for a list of texts, and for a list of objects of which some fields are given."""
+    def fits(item, part):
+        return part.items() <= item.items() if isinstance(part, dict) and isinstance(item, dict) else item == part
+
+    return all(any(fits(item, part) for item in json.loads(held)) for part in json.loads(wanted))
+
+
 class SQLiteDatabase:
     kind = "sqlite"
     types = dict(uuid="text", vector="text", json="text", time="text", tsvector="text", serial="integer PRIMARY KEY",
@@ -85,8 +96,7 @@ class SQLiteDatabase:
         self.db.row_factory = sqlite3.Row
         self.db.create_function("distance", 2, _distance)
         self.db.create_function("text_rank", 2, _rank)
-        self.db.create_function("set_config", 3, lambda name, value, local: value)
-        self.db.create_function("has_tags", 2, lambda held, wanted: set(json.loads(wanted)) <= set(json.loads(held)))
+        self.db.create_function("contains", 2, _contains)
         self.db.executescript(SCHEMA.format(**self.types))
         self.statements, self._depth = [], 0
 
@@ -95,7 +105,9 @@ class SQLiteDatabase:
         for old, new in (("embedding <=> %(vector)s::vector", "distance(embedding, %(vector)s)"), ("::vector", ""),
                          ("ts_rank_cd(search, websearch_to_tsquery('english', %(words)s))", "text_rank(search, %(words)s)"),
                          ("search @@ websearch_to_tsquery('english', %(words)s)", "text_rank(search, %(words)s) > 0"),
-                         ("tags @> %(tags)s::jsonb", "has_tags(tags, %(tags)s)"), ("tags::text", "tags")):
+                         ("tags @> %(tags)s::jsonb", "contains(tags, %(tags)s)"),
+                         ("evidence @> %(source)s::jsonb", "contains(evidence, %(source)s)"), ("::jsonb", ""),
+                         ("jsonb_array_elements_text(tags) AS tag WHERE lower(tag)", "json_each(tags) AS tag WHERE lower(tag.value)")):
             sql = sql.replace(old, new)
         ready = {name: value.isoformat() if isinstance(value, datetime) else str(value) if isinstance(value, UUID) else value
                  for name, value in params.items()}
@@ -144,7 +156,7 @@ class PostgresDatabase:
         cursor.execute(f"CREATE SCHEMA {schema}")
         cursor.execute(f"SET LOCAL search_path TO {schema}, public")
         cursor.execute(SCHEMA.format(**self.types))
-        cursor.execute("CREATE INDEX ON um_memories USING hnsw (embedding vector_cosine_ops)")
+        cursor.execute("CREATE INDEX ON um_memories USING hnsw (embedding vector_cosine_ops)")  # must not be used: see hybrid.py
         cursor.execute("CREATE INDEX ON um_memories USING gin (search)")
 
     def _run(self, sql, params):
@@ -278,6 +290,16 @@ def add_evidence(db, memory_id, **changes):
     return row["id"]
 
 
+def add_candidate(db, *sources, status="pending", memory_id=None):
+    """``sources``: (chat id, message id) of each quote."""
+    evidence = [{"provider": "flobrain", "record_id": str(chat), "conversation_id": str(chat), "message_id": str(message), "quote": "QUOTE"}
+                for chat, message in sources]
+    row = dict(id=str(uuid4()), space_id=str(SPACES[ANNA]), status=status, value="v", evidence=json.dumps(evidence),
+               committed_memory_id=memory_id)
+    insert(db, "um_memory_candidates", **row)
+    return row["id"]
+
+
 def add_chunk(db, table, text, **values):
     insert(db, table, text=text, embedding=literal(text), **values)
 
@@ -303,6 +325,7 @@ class FakeWriter:
         return UUID(add_memory(self.db, ctx.space_id, claim["value"], tags=tags))
 
     def update_memory(self, ctx, memory_id, *, changes, expected_version, actor_id):
+        self.calls.append(("update", actor_id))
         sets = ", ".join(f"{name} = %({name})s" for name in changes)
         ready = {name: json.dumps(value) if name == "tags" else value for name, value in changes.items()}
         changed = self.db.execute(
@@ -312,4 +335,5 @@ class FakeWriter:
             raise RuntimeError("version conflict")
 
     def revoke_memory(self, ctx, memory_id, *, actor_id):
+        self.calls.append(("revoke", actor_id))
         self.db.execute("UPDATE um_memories SET status = 'revoked' WHERE id = %(id)s", {"id": str(memory_id)})

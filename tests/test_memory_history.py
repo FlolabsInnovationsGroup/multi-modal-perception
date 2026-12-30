@@ -9,8 +9,10 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 import unittest
+from unittest import mock
 
 from memory.history.assemble import assemble, render
 from memory.history.summary import (
@@ -667,6 +669,19 @@ class FinalReviewTests(unittest.TestCase):
             self.assertEqual(self.summary(said, answer), answer)
         with self.assertRaises(SummaryRejected):
             self.summary("It costs 1 500 euros", "It costs 1 600 euros")
+
+    def test_looking_for_secrets_does_not_hold_up_other_requests(self):
+        threads = []
+
+        def look(text):
+            threads.append(threading.get_ident())
+            return text
+
+        model = FakeModel(lambda user: {"summary": "They said hi."})
+        with mock.patch("memory.history.summary._without_secret", look):
+            asyncio.run(summarise_block([Turn("1", "user", "Hi")], model, may_leave=True, settings=MemorySettings()))
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
 
     def test_secrets_are_found_before_a_turn_is_cut_and_in_file_names(self):
         for length in range(60, 140, 4):

@@ -1,7 +1,7 @@
 """Two searches per question and index, merged by rank (memory pack R5, guide of 21 December page 10).
 
 The access conditions are part of each SQL statement: a row the caller may not see is never read.
-The SQL needs Postgres with pgvector 0.8 or newer and the tables of the memory pack (03-CONTRACTS 9).
+The SQL needs Postgres with pgvector and the tables of the memory pack (03-CONTRACTS 9).
 """
 
 from __future__ import annotations
@@ -14,8 +14,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from memory.access.context import ORGANIZATION, PERSONAL_DATA, SEARCH, AuthContext, require_scope
-from memory.access.filters import DOCUMENTS, HISTORY, KNOWLEDGE, MEMORIES, Where, documents, history, knowledge, memories
+from memory.access.context import MAIN_CHAT, ORGANIZATION, PERSONAL_DATA, SEARCH, AuthContext, require_scope
+from memory.access.filters import (
+    DOCUMENTS, HISTORY, KNOWLEDGE, MEMORIES, Where, documents, equals, history, knowledge, memories, one_of,
+)
 from memory.database import Database
 from memory.imports.files import clean
 from memory.ranking.rerank import RankItem
@@ -45,12 +47,16 @@ _ROWS = {
 
 @dataclass(frozen=True)
 class SearchPlan:
-    """What to look for. The router (seat M3) makes it; it can narrow a search, never widen it."""
+    """What to look for. The router (seat M3) makes it.
+
+    Everything narrows the search, with one exception: ``files`` opens these files of the user to a buddy.
+    """
 
     indexes: tuple[str, ...]
     queries: tuple[str, ...]
     spaces: tuple[str, ...] | None = None  # areas of life; None: all the caller may see
-    files: tuple[Any, ...] = ()  # ids of the files passed in this call
+    files: tuple[Any, ...] = ()  # ids of files; for a buddy, only those the user handed over in this call
+    chat_id: int | None = None  # old turns of this chat only
 
 
 @dataclass(frozen=True)
@@ -106,7 +112,8 @@ def keyword_text(query: str) -> str:
     """The query for ``websearch_to_tsquery``.
 
     Quoted text, ids and codes become exact phrases, any of which may match: one unknown word of the
-    question must not hide the code. Otherwise the plain words, without signs that are operators there.
+    question must not hide the code. Otherwise any of the plain words: Postgres would ask for all of them, and no
+    memory holds every word of an ordinary question. Rows with more of the words still come first.
     """
     phrases = [" ".join(match[1].split()) for match in _QUOTED.finditer(query)]
     for match in _WORD.finditer(_QUOTED.sub(" ", query)):
@@ -119,7 +126,7 @@ def keyword_text(query: str) -> str:
     if phrases:
         return " OR ".join(f'"{phrase}"' for phrase in phrases)
     words = [match[0].lstrip("-") for match in _WORD.finditer(query) if len(match[0]) <= MAX_WORD_LENGTH]
-    return " ".join(words[:MAX_WORDS]).strip()
+    return " OR ".join([word for word in words if word and word.lower() != "or"][:MAX_WORDS])
 
 
 def vector_literal(vector: Sequence[float]) -> str:
@@ -137,7 +144,7 @@ def access(index: str, ctx: AuthContext, plan: SearchPlan, now: datetime) -> Whe
     if index == KNOWLEDGE:
         return knowledge(ctx)
     if index == HISTORY:
-        return history(ctx)
+        return history(ctx) if plan.chat_id is None else history(ctx) & equals("chat_id", plan.chat_id)
     if index == DOCUMENTS:
         return documents(ctx, plan.files)
     raise ValueError("unknown index")
@@ -176,25 +183,24 @@ class HybridSearch:
         conditions = {index: access(index, ctx, plan, now) for index in indexes}
         vectors = self._vectors(queries)
         lists = []
-        with self._db.atomic():
-            if vectors:
-                # Until the end of this transaction. Without it the vector index picks the nearest rows of
-                # everybody and filters afterwards, which can leave nothing of the caller's own.
-                self._db.query("SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan", {})
-            for index in indexes:
-                for number, query in enumerate(queries):
-                    if vectors:
-                        lists.append(self._vector_search(index, query, vectors[number], conditions[index]))
-                    lists.append(self._keyword_search(index, query, conditions[index]))
+        for index in indexes:
+            for number, query in enumerate(queries):
+                if vectors:
+                    lists.append(self._vector_search(index, query, vectors[number], conditions[index]))
+                lists.append(self._keyword_search(index, query, conditions[index]))
         return SearchResult(tuple(lists), KEYWORD_ONLY if queries and not vectors else None)
 
     def merge(self, result: SearchResult) -> list[Merged]:
-        return rrf(result.lists, self._settings.search_rrf_k)
+        """The best of all lists, as many as the reranker reads."""
+        return rrf(result.lists, self._settings.search_rrf_k)[: self._settings.rerank_top]
 
     def load(
         self, merged: Sequence[Merged], plan: SearchPlan, ctx: AuthContext, *, now: datetime | None = None
     ) -> list[Found]:
-        """The texts, best first. Reads with the access conditions again: what was deleted meanwhile is gone."""
+        """The texts, best first. Reads with the access conditions again: what was deleted meanwhile is gone.
+
+        ``source["evidence"]`` of a memory says where it comes from: ids only, never the quoted words.
+        """
         require_scope(ctx, SEARCH)
         now = now or datetime.now(timezone.utc)
         rows: dict[str, Mapping[str, Any]] = {}
@@ -202,8 +208,22 @@ class HybridSearch:
             ids = {f"id_{n}": item.row_id for n, item in enumerate(merged) if item.index == index}
             where = access(index, ctx, plan, now) & Where(f"id IN ({', '.join(f'%({name})s' for name in ids)})", ids)
             sql = f"SELECT id, {_ROWS[index]} FROM {TABLES[index]} WHERE {where.sql}"
-            rows |= {f"{index}:{row['id']}": row for row in self._db.query(sql, where.params)}
+            found = self._db.query(sql, where.params)
+            if index == MEMORIES and found:
+                evidence = self._evidence([str(row["id"]) for row in found], ctx)
+                found = [{**row, "evidence": evidence.get(str(row["id"]), [])} for row in found]
+            rows |= {f"{index}:{row['id']}": row for row in found}
         return [_found(item, rows[item.key], ctx) for item in merged if item.key in rows]
+
+    def _evidence(self, memory_ids: list[str], ctx: AuthContext) -> dict[str, list[dict[str, str]]]:
+        """Of memories the caller may see. Only the user's own chat learns which chat and message it was."""
+        columns = ("id", "provider", "conversation_id", "message_id") if ctx.reader == MAIN_CHAT else ("id",)
+        where = one_of("memory_id", memory_ids)
+        found: dict[str, list[dict[str, str]]] = {}
+        sql = f"SELECT memory_id, {', '.join(columns)} FROM um_source_evidence WHERE {where.sql} ORDER BY id"
+        for row in self._db.query(sql, where.params):
+            found.setdefault(str(row["memory_id"]), []).append({name: str(row[name]) for name in columns})
+        return found
 
     def _vectors(self, queries: list[str]) -> list[str]:
         if not queries:
@@ -218,10 +238,13 @@ class HybridSearch:
             return []
 
     def _vector_search(self, index: str, query: str, vector: str, where: Where) -> tuple[Hit, ...]:
+        # "+ 0" keeps Postgres from using a vector index: that one picks the nearest rows of everybody and filters
+        # afterwards, so in a large table a user's own best rows go missing. This way the caller's rows are
+        # chosen first and compared exactly, which is also faster for the rows of one person or team.
         distance = "embedding <=> %(vector)s::vector"
         sql = (
             f"SELECT id, 1 - ({distance}) AS score FROM {TABLES[index]} "
-            f"WHERE {where.sql} AND embedding IS NOT NULL ORDER BY {distance} LIMIT %(limit)s"
+            f"WHERE {where.sql} AND embedding IS NOT NULL ORDER BY ({distance}) + 0 LIMIT %(limit)s"
         )
         return self._hits(sql, {**where.params, "vector": vector}, index, query, VECTOR)
 

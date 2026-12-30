@@ -15,6 +15,7 @@ from memory.access.context import (
     ALL_SCOPES, APPROVE, DELETE, EXPORT, PROPOSE, READ, SEARCH, UPDATE,
     AccessDenied, AuthContext, ConsentRequired, NotAMember, NotAuthenticated, NotFound, ScopeDenied, require_scope,
 )
+from memory.access.filters import one_of, own_space, whole_numbers
 from memory.access.resolve import (
     OrgSpace, from_job, job_payload, recheck, resolve_buddy, resolve_org_space, resolve_personal_space,
     resolve_room_bot, resolve_website, role_scopes,
@@ -154,6 +155,16 @@ class LaterTests(unittest.TestCase):
         self.people.allow(ANNA, ceiling=0, memory_on=False)
         now = recheck(ctx, self.people)
         self.assertEqual((now.ceiling, now.memory_on), (0, False))
+
+    def test_new_rights_do_not_reach_old_work(self):
+        off = self.people
+        off.allow(ANNA, memory_on=False)
+        old = resolve_buddy(ANNA, "tutor", off)
+        off.allow(ANNA)  # switched on after the work was queued
+        self.assertFalse(recheck(old, off).memory_on)
+        before = resolve_personal_space(ANNA, off)
+        off.roles[ANNA, BLUE] = "member"
+        self.assertEqual((recheck(before, off).team_ids, resolve_personal_space(ANNA, off).team_ids), ({RED}, {RED, BLUE}))
 
     def test_a_job_with_changed_ids_is_refused(self):
         payload = job_payload(resolve_personal_space(ANNA, self.people))
@@ -356,9 +367,28 @@ class AccessTests(unittest.TestCase):
         add_knowledge(self.db, "falcon red3", data_class=3)
         add_knowledge(self.db, "falcon blue1", team=BLUE)
         add_knowledge(self.db, "falcon nobody", team=None, data_class=0)  # no team label: nobody finds it yet
-        self.assertEqual(self.found(resolve_personal_space(ANNA, self.people)), {"red1", "red2"})
-        self.assertEqual(self.found(resolve_room_bot(RED_ROOM, self.people)), {"red1"})
-        self.assertEqual(self.found(resolve_personal_space(EVE, self.people)), set())
+        add_knowledge(self.db, "falcon all1", team=0, data_class=1)  # labelled "team: all"
+        add_knowledge(self.db, "falcon all2", team=0, data_class=2)
+        self.people.allow(ANNA, ceiling=1)
+        self.assertEqual(self.found(resolve_personal_space(ANNA, self.people)), {"red1", "red2", "all1", "all2"})
+        self.assertEqual(self.found(resolve_buddy(ANNA, "tutor", self.people)), {"red1", "all1"})
+        self.assertEqual(self.found(resolve_room_bot(RED_ROOM, self.people)), {"red1", "all1"})
+        self.assertEqual(self.found(resolve_personal_space(EVE, self.people)), {"all1", "all2"})
+        self.assertEqual(self.found(resolve_website("shop", self.people)), {"nobody"})
+
+    def test_the_other_screens_of_a_memory_space(self):
+        """For import jobs, candidates and events, which other seats read."""
+        for ctx, sql in ((resolve_personal_space(ANNA, self.people), "space_id = %(space_id)s"), (resolve_buddy(ANNA, "tutor", self.people), "FALSE"),
+                         (resolve_room_bot(RED_ROOM, self.people), "FALSE"), (resolve_website("shop", self.people), "FALSE")):
+            self.assertEqual(own_space(ctx).sql, sql)
+        self.assertEqual(own_space(resolve_org_space(CARL, RED, self.people)).params, {"space_id": str(RED_SPACE)})
+
+    def test_one_id_as_text_is_refused(self):
+        """Its letters would count as ids: file 35 would mean files 3 and 5."""
+        for call in (lambda: one_of("document_id", "35"), lambda: one_of("document_id", b"35"), lambda: whole_numbers("35")):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual(whole_numbers(["12", 12, 3, "abc", None, -1, 1.5, "\u0663", "", "9" * 19]), [3, 12])
 
     def test_every_field_of_the_context_that_limits_access_is_used(self):
         """A new field must be thought about here, in ``recheck`` and in ``job_payload``."""

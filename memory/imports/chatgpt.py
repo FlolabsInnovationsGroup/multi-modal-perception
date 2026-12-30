@@ -29,10 +29,8 @@ _CITATION = re.compile("\ue200[^\ue200\ue201]*\ue201")  # marks for links to sou
 _ROLES = ("user", "assistant", "system", "tool")
 
 
-def _time(value: object) -> datetime | None:
+def _time(value: object) -> datetime:
     """Seconds or milliseconds since 1970, or ISO text. Raises ``ValueError`` or ``OverflowError`` otherwise."""
-    if value is None:
-        return None
     if isinstance(value, str):
         return iso_time(value)
     if type(value) not in (int, float):
@@ -65,6 +63,9 @@ class ChatGPTAdapter(ConversationsAdapter):
     provider = "chatgpt"
     version = "0.1.0"
     marker = "mapping"
+    title_key = "title"
+    time_keys = ("create_time", "update_time")
+    read_time = staticmethod(_time)
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
@@ -81,7 +82,7 @@ class ChatGPTAdapter(ConversationsAdapter):
             required_configuration=(),
         )
 
-    def _conversation(self, item: dict[str, Any], found: Counter) -> tuple[str, str, list[NormalizedMessage]]:
+    def _conversation(self, item: dict[str, Any], found: Counter) -> tuple[str, list[NormalizedMessage]]:
         record_id = text_id(item.get("conversation_id") or item.get("id"))
         nodes = item["mapping"]
         if not isinstance(nodes, dict):
@@ -101,13 +102,14 @@ class ChatGPTAdapter(ConversationsAdapter):
             except ValueError:
                 found["malformed_message"] += 1
                 continue
-            if message and message.message_id not in ids:
+            if message and message.message_id in ids:
+                found["malformed_message"] += 1
+            elif message:
                 ids.add(message.message_id)
                 messages.append(message)
         hidden = set(nodes) - set(shown)
         found["message_in_other_version"] += sum(isinstance(nodes[key].get("message"), dict) for key in hidden)
-        title = item.get("title")
-        return record_id, clean(title) if isinstance(title, str) else "", messages
+        return record_id, messages
 
     @staticmethod
     def _end(current: object, nodes: dict[str, dict], parents: dict[str, str | None]) -> str:
@@ -119,13 +121,14 @@ class ChatGPTAdapter(ConversationsAdapter):
 
         def written(key: str) -> float:
             message = nodes[key].get("message")
-            time = message.get("create_time") if isinstance(message, dict) else None
-            return time if type(time) in (int, float) and time == time else float("-inf")
+            try:
+                return _time(message["create_time"]).timestamp()
+            except (KeyError, TypeError, ValueError, OverflowError):  # no message, or no usable time
+                return float("-inf")
 
         return max(reversed(ends), key=written, default="")
 
-    @staticmethod
-    def _message(key: str, node: dict, parent: str | None, found: Counter) -> NormalizedMessage | None:
+    def _message(self, key: str, node: dict, parent: str | None, found: Counter) -> NormalizedMessage | None:
         """``None`` when there is nothing to import. Raises ``ValueError`` when it cannot be read."""
         message = node.get("message")
         if message is None:  # the root of the tree
@@ -144,9 +147,5 @@ class ChatGPTAdapter(ConversationsAdapter):
         text = _text(message.get("content"), found)
         if not text:
             return None
-        try:
-            time = _time(message.get("create_time"))
-        except (ValueError, OverflowError):
-            found["unreadable_time"] += 1
-            time = None
+        time = self._moment(message.get("create_time"), found)
         return NormalizedMessage(text_id(message.get("id") or key), role if role in _ROLES else "unknown", text, time, parent)

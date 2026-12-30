@@ -10,19 +10,22 @@ import json
 import time
 import unittest
 from datetime import timedelta
+from pathlib import Path
 from uuid import UUID
 
 from memory.access.context import ConsentRequired, ScopeDenied
 from memory.access.resolve import resolve_buddy, resolve_org_space, resolve_personal_space
+from memory.ranking.question_set import SearchRun, measure, parse_questions
 from memory.ranking.rerank import order
 from memory.search.hybrid import (
-    KEYWORD, VECTOR, Hit, HybridSearch, SearchPlan, keyword_text, rank_items, rrf, vector_literal,
+    KEYWORD, VECTOR, Hit, HybridSearch, SearchPlan, access, keyword_text, rank_items, rrf, vector_literal,
 )
 from memory.search.indexing import fill_embeddings
 from memory.settings import MemorySettings
 from tests.memory_fakes import FakeExtractionClient
 from tests.memory_store import (
-    ANNA, BEN, DORA, NOW, RED, RED_SPACE, SPACES, FakeDirectory, add_knowledge, add_memory, embed, literal, open_database,
+    ANNA, BEN, DORA, NOW, RED, RED_SPACE, SPACES, FakeDirectory, add_chunk, add_evidence, add_knowledge, add_memory, add_turn,
+    embed, literal, open_database,
 )
 
 MEMORIES = ("memories",)
@@ -106,13 +109,17 @@ class SearchTests(unittest.TestCase):
             "EXPLAIN SELECT id FROM um_memories WHERE status = 'active' ORDER BY embedding <=> %(v)s::vector LIMIT 5", {"v": literal("tea")}))
         self.assertIn("embedding_idx", plan)
         self.assertEqual([hit.row_id for hit in self.run_search("green tea")[0].lists[0]], [mine])
+        sent = next(sql for sql in self.db.statements if "ORDER BY (embedding" in sql)
+        params = {**access("memories", self.anna, SearchPlan((), ()), NOW).params, "vector": literal("tea"), "limit": 5}
+        self.assertNotIn("embedding_idx", str(self.db.query(f"EXPLAIN {sent}", params)))
 
     def test_every_statement_filters_in_the_database(self):
         self.remember("green tea")
         self.db.statements.clear()
         self.run_search("tea", indexes=("memories", "knowledge", "history", "documents"))
-        reads = [sql for sql in self.db.statements if sql.startswith("SELECT") and "set_config" not in sql]
+        *reads, evidence = self.db.statements
         self.assertEqual(len(reads), 9)  # two per index, and one to load the memory that was found
+        self.assertIn("FROM um_source_evidence WHERE memory_id IN", evidence)  # of the memory that was loaded
         for sql in reads:
             self.assertRegex(sql, r"WHERE (space_id|data_class|chat_kind|owner_id) ")
 
@@ -146,6 +153,61 @@ class SearchTests(unittest.TestCase):
 
         with self.assertRaises(ConnectionError):
             HybridSearch(Down(), embed, MemorySettings()).run(SearchPlan(MEMORIES, ("tea",)), self.anna, now=NOW)
+
+    def test_an_ordinary_question_is_found_by_its_words(self):
+        """Not every word of a question is in the memory. Without vectors nothing else could find it."""
+        self.remember("Lunch with Lena"), self.remember("The rent rises next year")
+        kept = self.remember("The rent is 950 euros since May")
+
+        def broken(texts):
+            raise RuntimeError
+
+        with self.assertLogs("memory.search.hybrid", "WARNING"):
+            result, found = self.run_search("How much is my rent now since May?", embedder=broken)
+        self.assertEqual((result.fallback, found[0].row_id, len(found)), ("keyword_only", kept, 2))
+
+    def test_old_turns_of_one_chat_only(self):
+        for number in range(60):
+            add_turn(self.db, "green tea", number, chat_id=51)
+        add_turn(self.db, "tea and cake and plates", 500)
+        add_turn(self.db, "tea of ben", 501, owner=BEN)
+        search = HybridSearch(self.db, embed, MemorySettings())
+        for chat_id, expected in ((50, ["tea and cake and plates"]), (51, ["green tea"] * 40), (52, [])):
+            plan = SearchPlan(("history",), ("green tea",), chat_id=chat_id)
+            found = search.load(search.merge(search.run(plan, self.anna, now=NOW)), plan, self.anna, now=NOW)
+            self.assertEqual([item.text for item in found], expected)
+
+    def test_named_files_only(self):
+        self.people.allow(ANNA, ceiling=0)  # handing over a file is the permission, whatever the ceiling (Ahsan, 2026-12-30)
+        for number, owner in ((1, ANNA), (2, ANNA), (3, BEN)):
+            add_chunk(self.db, "rt_document_chunks", f"tea file {number}", document_id=number, owner_id=str(owner))
+        search = HybridSearch(self.db, embed, MemorySettings())
+        buddy, odd = resolve_buddy(ANNA, "tutor", self.people), ("abc", UUID(int=1), "9" * 30, None, -1, 2**70)
+        for ctx, files, expected in (
+            (self.anna, (), {1, 2}), (self.anna, (1, 3), {1}), (self.anna, odd, set()),
+            (buddy, (), set()), (buddy, (1, 3), {1}), (buddy, ("2", *odd), {2}), (buddy, odd, set()),
+        ):
+            with self.subTest(reader=ctx.reader, files=files):
+                plan = SearchPlan(("documents",), ("tea",), files=files)
+                found = search.load(search.merge(search.run(plan, ctx, now=NOW)), plan, ctx, now=NOW)
+                self.assertEqual({item.source["document_id"] for item in found}, expected)
+        with self.assertRaises(ValueError):  # one id as text would mean files 1 and 2
+            search.run(SearchPlan(("documents",), ("tea",), files="12"), buddy, now=NOW)
+
+    def test_a_found_memory_says_where_it_comes_from(self):
+        memory_id = self.remember("tea")
+        self.people.allow(ANNA)
+        evidence = add_evidence(self.db, memory_id, quote="SECRET QUOTE")
+        full = {"id": evidence, "provider": "flobrain", "conversation_id": "50", "message_id": "500"}
+        for ctx, expected in ((self.anna, full), (resolve_buddy(ANNA, "tutor", self.people), {"id": evidence})):
+            [found] = self.run_search("tea", ctx=ctx)[1]
+            self.assertEqual(found.source["evidence"], [expected])
+            self.assertNotIn("SECRET", str(found))
+
+    def test_only_as_many_as_the_reranker_reads(self):
+        for number in range(30):
+            self.remember(f"tea {number}")
+        self.assertEqual(len(self.run_search("tea", rerank_top=7)[1]), 7)
 
     def test_odd_questions(self):
         self.remember("green tea")
@@ -201,23 +263,23 @@ class MergeTests(unittest.TestCase):
 
     def test_words_for_the_keyword_search(self):
         for query, expected in (
-            ("What did Lena say?", "What did Lena say"),
+            ("What did Lena say?", "What OR did OR Lena OR say"),
             ("Where is E-4471?", '"E-4471"'),
             ("ticket INC0012345 or CS50x", '"INC0012345" OR "CS50x"'),
             ('he said "never on Monday" again', '"never on Monday"'),
             ("er sagte \u201enie am Montag\u201c", '"nie am Montag"'),
             ("server 10.0.0.7 (port 8443)", '"10.0.0.7"'),
             ("order 100245", '"100245"'),
-            ("meeting at 3pm on the 2nd, 15 kg, 40%, $25, 12:30", "meeting at 3pm on the 2nd 15 kg 40% $25 12:30"),
-            ("plans for 2027", "plans for 2027"),
-            ("cats -dogs --birds", "cats dogs birds"),
-            ('open "quote', "open quote"),
+            ("meeting at 3pm on the 2nd, 15 kg, 40%, $25, 12:30", "meeting OR at OR 3pm OR on OR the OR 2nd OR 15 OR kg OR 40% OR $25 OR 12:30"),
+            ("plans for 2027", "plans OR for OR 2027"),
+            ("cats -dogs --birds", "cats OR dogs OR birds"), ("tea or coffee OR", "tea OR coffee"),
+            ('open "quote', "open OR quote"),
             ("", ""), ("?!", ""), ('""', ""), ("tea " + "x1" * 200, "tea"),
         ):
             with self.subTest(query=query):
                 self.assertEqual(keyword_text(query), expected)
         self.assertEqual(keyword_text(" ".join(f"A{n}-{n}" for n in range(50))).count(" OR "), 9)
-        self.assertEqual(len(keyword_text("tea " * 500).split()), 50)
+        self.assertEqual(keyword_text("tea " * 500).count("tea"), 50)
 
     def test_a_long_question_takes_no_time(self):
         for text in ("a1-" * 40_000, '"' * 120_000, "\u201c" * 120_000, "1" * 120_000, "1.1" * 40_000, "x " * 60_000, "-" * 120_000):
@@ -230,6 +292,40 @@ class MergeTests(unittest.TestCase):
         for vector in ([0.5] * 383, [float("inf")] * 384, []):
             with self.assertRaises(ValueError):
                 vector_literal(vector)
+
+
+class QuestionSetTests(unittest.TestCase):
+    """The 35 labelled questions on the real search. Only the embedding model is a stand-in."""
+
+    def recall(self, embedder):
+        golden = Path(__file__).parent / "memory_golden"
+        db, people = open_database(), FakeDirectory()
+        self.addCleanup(db.close)
+        anna, refs = resolve_personal_space(ANNA, people), {}
+        for number, row in enumerate(map(json.loads, (golden / "search_corpus.jsonl").read_text(encoding="utf-8").splitlines())):
+            add_turn(db, row["text"], number)
+            refs[number] = (row["index"], row["ref"])
+        hybrid = HybridSearch(db, embedder, MemorySettings())
+
+        async def search(question):
+            plan = SearchPlan(("history",), (question.text,))
+            found = hybrid.load(hybrid.merge(hybrid.run(plan, anna, now=NOW)), plan, anna, now=NOW)
+            return SearchRun(tuple(refs[item.source["first_message_id"]] for item in found))
+
+        questions = parse_questions((golden / "questions.jsonl").read_text(encoding="utf-8").splitlines())
+        report = asyncio.run(measure("real search", search, questions))
+        print(f"\n{db.kind}, {len(questions)} questions: recall@5 {report.recall_at_5:.2f}, recall@10 {report.recall_at_10:.2f}")
+        return report
+
+    def test_both_searches_together(self):
+        self.assertGreater(self.recall(embed).recall_at_5, 0.55)  # 0.64 on SQLite, 0.79 on Postgres
+
+    def test_keywords_alone(self):
+        def broken(texts):
+            raise RuntimeError
+
+        with self.assertLogs("memory.search.hybrid", "WARNING"):
+            self.assertGreater(self.recall(broken).recall_at_5, 0.55)  # 0.60 on SQLite, 0.74 on Postgres
 
 
 class IndexTests(unittest.TestCase):
@@ -246,10 +342,8 @@ class IndexTests(unittest.TestCase):
     def test_a_worker_fills_what_is_missing(self):
         new = [self.add(f"tea {number}") for number in range(5)]
         gone = [self.add(f"tea {status}", status=status) for status in ("revoked", "superseded", "archived")]
-        settings, counts = MemorySettings(index_batch=2), []
-        while not counts or counts[-1]:
-            counts.append(fill_embeddings(self.db, embed, settings))
-        self.assertEqual(counts, [2, 2, 1, 0])
+        settings = MemorySettings(index_batch=2)
+        self.assertEqual([fill_embeddings(self.db, embed, settings) for _ in range(2)], [5, 0])
         vectors = self.vectors()
         self.assertTrue(all(vectors[key] for key in new))
         self.assertFalse(any(vectors[key] for key in gone))
@@ -260,18 +354,43 @@ class IndexTests(unittest.TestCase):
         fill_embeddings(self.db, lambda texts: seen.extend(texts) or embed(texts), MemorySettings())
         self.assertEqual(seen, ["Anna prefers Python"])
 
-    def test_a_memory_changed_meanwhile_is_left_for_the_next_run(self):
+    def test_a_memory_changed_meanwhile_gets_the_vector_of_its_new_text(self):
         edited, revoked, same = self.add("tea a"), self.add("tea b"), self.add("tea c")
+        asked = []
 
         def slow(texts):
+            asked.append(texts)
+            if len(asked) > 1:
+                return embed(texts)
             self.db.execute("UPDATE um_memories SET value = 'coffee', version = 2 WHERE id = %(id)s", {"id": edited})
             self.db.execute("UPDATE um_memories SET status = 'revoked' WHERE id = %(id)s", {"id": revoked})
             return embed(texts)
 
-        self.assertEqual(fill_embeddings(self.db, slow, MemorySettings()), 1)
+        self.assertEqual(fill_embeddings(self.db, slow, MemorySettings()), 2)
+        self.assertEqual(asked[1:], [["user says coffee"]])
         vectors = self.vectors()
-        self.assertEqual((vectors[edited], vectors[revoked], vectors[same] is not None), (None, None, True))
-        self.assertEqual(fill_embeddings(self.db, embed, MemorySettings()), 1)
+        self.assertEqual((vectors[edited] is None, vectors[revoked], vectors[same] is None), (False, None, False))
+
+    def test_one_bad_text_does_not_stop_the_others(self):
+        bad = self.add("BAD tea", days=-5)  # the oldest: it is always first in the queue
+        good = [self.add(f"tea {number}") for number in range(6)]
+
+        def refuses(texts):
+            if any("BAD" in text for text in texts):
+                raise ValueError("SECRET")
+            return embed(texts)
+
+        def broken_number(texts):
+            return [[float("nan")] * 384 if "BAD" in text else vector for text, vector in zip(texts, embed(texts))]
+
+        for model in (refuses, broken_number):
+            self.db.execute("UPDATE um_memories SET embedding = NULL", {})
+            with self.assertLogs("memory.search.indexing", "WARNING") as logs:
+                self.assertEqual(fill_embeddings(self.db, model, MemorySettings(index_batch=2)), 6)
+            self.assertIn(bad, "".join(logs.output))
+            self.assertNotIn("SECRET", "".join(logs.output))
+            vectors = self.vectors()
+            self.assertEqual((vectors[bad], all(vectors[key] for key in good)), (None, True))
 
     def test_a_failure_writes_nothing(self):
         self.add("tea")

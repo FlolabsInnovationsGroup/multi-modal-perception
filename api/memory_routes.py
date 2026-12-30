@@ -37,6 +37,7 @@ from memory.extraction.types import (
 from memory.history.assemble import assemble, render
 from memory.history.summary import SummaryNotAllowed, SummaryRejected, summarise_block
 from memory.history.types import DocumentChunk, Summary, Turn
+from memory.imports.filters import select
 from memory.imports.pipeline import import_conversations
 from memory.imports.sensitive import must_stay, screen
 from memory.model import ModelMisconfigured, ModelUnavailable
@@ -358,8 +359,7 @@ def _failed(conversations: dict[str, str]) -> list[dict]:
 async def import_records(body: ImportIn, settings: MemorySettings) -> dict:
     """Exported conversations to candidates. Secrets and health details are held back first."""
     records = [record.build() for record in body.records]
-    left_out = set(body.excluded)
-    await _check_size([record for record in records if record.record_id not in left_out], settings)
+    await _check_size((await asyncio.to_thread(select, records, body.excluded)).records, settings)  # only what is sent counts
     model = _model(settings)
     *pieces, summary = [
         item

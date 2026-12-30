@@ -229,7 +229,8 @@ class SensitiveTests(unittest.TestCase):
                  "password ", "password for ", "password is ", "password for a is not ", "password\n\n\n:  ", "bearer ",
                  "password for" + " " * 60, "password for a" + "." * 50, "secret" + " " * 25, "token: " + "a" * 70 + " ",
                  "api_key: ", "api_key: " + "a" * 70 + " ", "://", "://a:", "://" + "a" * 99, "-----BEGIN ", "SG.a",
-                 "blood ", "my ", "\"'`*", "password'\"`  ")
+                 "blood ", "my ", "\"'`*", "password'\"`  ", "**password:** ", "| password ", "password is as ", "a1b2c is my ",
+                 "a1b2c" * 12 + " is my wifi ", "password - ", "pin** ", "*_", "password will  be ")
         size = 200_000  # the longest message we expect
         for part in parts:
             with self.subTest(part=part[:20]):
@@ -393,6 +394,27 @@ class FinalReviewTests(unittest.TestCase):
         for text in ("password: P(ssw0rd1 and I live in Lisbon", "my password is Summer(2026)! and I live in Lisbon", "password is abc(123xyz",
                      "PASSWORD IS Horse[battery1", "pw: 84739201", "I changed my password to 84739201"):
             self.assertIn("password", find_sensitive(text), text)
+
+    def test_passwords_as_assistants_and_users_write_them(self):
+        for text in (
+            "**Password:** Summer2024!", "- **Username:** admin\n- **Password:** Summer2024!", "__Password:__ sunshine", "**Password**: sunshine",
+            "**Password for the router:** sunshine", "**Password:**\nSummer2024!", "***Password:*** sunshine", "**PW:** Summer2024!", "**Pass:** Summer2024!",
+            "the password is **wrong horse battery**", "password: **correct horse**", "**PIN:** 4821", "**CVV**: 123", "**Door code:** 4821#",
+            "my wifi pw is Summer2024!", "my pass is Summer2024!", "My passwords are Summer2024! and Winter2025!", "password - Summer2024!",
+            "password \u2014 Summer2024!", "the password will be Summer2024!", "it should be password as Summer2024!", "Summer2024! is my password",
+            "`Summer2024!` is my wifi password", "Password | Summer2024!", "| Password | Summer2024! |", "| **Password** | `Summer2024!` |",
+        ):
+            self.assertIn("password", find_sensitive(text), text)
+
+    def test_more_harmless_talk_about_passwords(self):
+        for text in (
+            "I run a bakery in Lisbon. Why does user = authenticate(username=username, password=password) return None?",
+            "self.password = password", "password = self.password", "password=settings.DB_PASSWORD", "password: process.env.DB_PASS",
+            "The password is checked on the server", "the password is passed to the function", "the password is case-sensitive",
+            "| password | varchar(255) |", "| Password | Description |", "1Password is my password manager", "my boarding pass is ready",
+            "Password length - twelve signs", "that sentence is my favourite password joke",
+        ):
+            self.assertEqual(find_sensitive(text), (), text)
 
     def test_everyday_sentences_are_not_held_back(self):
         for text in (

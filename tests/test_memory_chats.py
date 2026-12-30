@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from memory.extraction.service import ExtractionService
 from memory.extraction.types import ExtractionPolicy
@@ -159,6 +160,15 @@ class ChatGPTTests(ReaderTests):
         self.assertEqual(([m.timestamp for m in record.messages], record.title, record.messages[3].role), ([None] * 4, "", "unknown"))
         self.assertEqual(found, {"malformed_message": "3", "unreadable_time": "2"})
 
+    def test_a_repeated_message_id_is_counted(self):
+        record, found = self.one(self.adapter, chatgpt(node("a", None, "user", "one"), node("b", "a", "user", "two", id="msg-a")))
+        self.assertEqual(([m.text for m in record.messages], found), (["one"], {"malformed_message": "1"}))
+
+    def test_the_newest_version_with_iso_times(self):
+        nodes = [node("a2", None, "user", "I live in Oslo", time="2026-05-02T10:00:00Z"), node("a", None, "user", "I live in Rome", time="2026-05-01T10:00:00Z")]
+        record, _ = self.one(self.adapter, chatgpt(*nodes) | {"current_node": None})
+        self.assertEqual([m.text for m in record.messages], ["I live in Oslo"])
+
     def test_a_circle_and_a_missing_start_end_the_chat(self):
         circle = chatgpt(node("a", "b", "user", "1"), node("b", "a", "assistant", "2"))
         self.assertEqual(len(self.one(self.adapter, circle)[0].messages), 2)
@@ -196,6 +206,23 @@ class ClaudeTests(ReaderTests):
                 self.assertEqual((record.messages[0].text, len(record.messages), found), (f"I live in {expected}", 2, {"message_in_other_version": "2"}))
         messages = [said(f"m{n}", "human", str(n), parent_message_uuid=None) for n in range(3)]  # no parents at all
         self.assertEqual(len(self.one(self.adapter, claude(*messages))[0].messages), 3)
+
+    def test_the_named_version_counts_although_another_message_is_damaged(self):
+        for damage in ({"uuid": 5}, {"parent_message_uuid": "gone"}, {"parent_message_uuid": 7}):
+            messages = [said("m1", "human", "I live in Rome", parent_message_uuid=START), said("m2", "assistant", "Nice", parent_message_uuid="m1") | damage,
+                        said("m3", "human", "I live in Oslo", parent_message_uuid=START), said("m4", "assistant", "Cold", parent_message_uuid="m3")]
+            record, _ = self.one(self.adapter, claude(*messages, current_leaf_message_uuid="m4"))
+            self.assertEqual([m.text for m in record.messages], ["I live in Oslo", "Cold"], damage)
+        # The named version does not lead back to the start: then nothing is left out.
+        torn = [said("m1", "human", "1", parent_message_uuid=START), said("m2", "human", "2", parent_message_uuid="gone"), said("m3", "human", "3", parent_message_uuid="m2")]
+        flat = [said(f"m{n}", "human", str(n), parent_message_uuid=None) for n in (1, 2, 3)]
+        for messages in (torn, flat):
+            self.assertEqual(len(self.one(self.adapter, claude(*messages, current_leaf_message_uuid="m3"))[0].messages), 3)
+
+    def test_content_that_is_no_list(self):
+        for content in ("I live in Oslo", {"type": "text"}, 5):
+            record, found = self.one(self.adapter, claude(said("m1", "human", "I live in Oslo", blocks=content)))
+            self.assertEqual(([m.text for m in record.messages], found), (["I live in Oslo"], {}))
 
     def test_a_placeholder_is_not_the_answer(self):
         real = [{"type": "text", "text": "the real answer"}]
@@ -321,6 +348,26 @@ class BothTests(ReaderTests):
                 small.validate(self.manifest())
             self.write([make(number) | {"padding": "x" * 300_000} for number in range(8)])  # the file may be larger than one chat
             self.assertEqual(len(self.read(small)[1]), 8)
+
+    def test_small_text_that_would_fill_the_memory_is_not_read(self):
+        from memory.imports import files, gemini
+
+        with mock.patch.object(files, "MAX_JSON_PARTS", 100_000), mock.patch.object(gemini, "MAX_JSON_PARTS", 100_000):
+            for adapter, make in self.each():
+                self.write([make(1) | {"padding": [[] for _ in range(100_000)]}])
+                with self.assertRaisesRegex(UnsupportedFormat, "1 too_large_conversation"):
+                    adapter.validate(self.manifest())
+            self.write([{"header": "Gemini Apps", "padding": [[] for _ in range(100_000)]}], "Gemini Apps/MyActivity.json")
+            with self.assertRaisesRegex(UnsupportedFormat, "1 too_large_file"):
+                GeminiAdapter(MemorySettings()).validate(self.manifest())
+
+    def test_the_dates_and_the_file_of_a_chat(self):
+        for adapter, make in self.each():
+            keys = ("create_time", "update_time") if adapter.provider == "chatgpt" else ("created_at", "updated_at")
+            self.write([make(1) | dict(zip(keys, ("2026-05-01T10:00:00Z", "yesterday")))], "export/conversations.json")
+            checked, [record] = self.read(adapter)
+            self.assertEqual((record.created_at.isoformat(), record.updated_at, record.source_path), ("2026-05-01T10:00:00+00:00", None, "export/conversations.json"))
+            self.assertEqual(checked.diagnostics, ("1 unreadable_time",))
 
     def test_an_import_goes_on_where_it_stopped(self):
         for adapter, make in self.each():
