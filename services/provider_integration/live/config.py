@@ -1,9 +1,9 @@
 """Live settings for the backend connection and the approved provider targets (T5).
 
 Built from an explicit mapping (the route layer passes the process environment).
-Every value is required: a missing or invalid value returns ``None`` and the
-routes refuse requests with NOT_CONFIGURED instead of guessing a default. The
-error never echoes a value.
+Every value is required except the answer length: a missing or invalid value
+returns ``None`` and the routes refuse requests with NOT_CONFIGURED instead of
+guessing a default. The error never echoes a value.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ ENV_SERVICE_SECRET = "MULTIMODAL_SERVICE_SECRET"
 ENV_TOKEN_ISSUER = "CREDENTIAL_JWT_ISSUER"
 ENV_TOKEN_AUDIENCE = "CREDENTIAL_JWT_AUDIENCE"
 ENV_APPROVED_TARGETS = "PROVIDER_APPROVED_TARGETS"
+ENV_MAX_ANSWER_TOKENS = "OPENAI_MAX_TOKENS"  # optional; the same setting the old routes read
 
 OPENAI_PROVIDER = "openai"
 OPENAI_DESTINATION = "https://api.openai.com/v1/"
@@ -28,6 +29,10 @@ JWKS_PATH = "/internal/jwks/"
 RESOLVE_PATH = "/internal/credentials/resolve"
 MIN_SERVICE_SECRET_LENGTH = 32
 MAX_CLAIM_TEXT = 256
+DEFAULT_MAX_ANSWER_TOKENS = 1_024
+# About 64 KB of English text, the reply size limit (max_generation_bytes). A typing
+# mistake in the setting must not let a request spend far more on the user's key.
+MAX_ANSWER_TOKENS_LIMIT = 16_384
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,7 @@ class LiveSettings:
     token_issuer: str
     token_audience: str
     approved_targets: FrozenSet[Target]
+    max_answer_tokens: int = DEFAULT_MAX_ANSWER_TOKENS
     jwks_path: str = JWKS_PATH
     resolve_path: str = RESOLVE_PATH
     max_token_lifetime_seconds: int = 90
@@ -101,6 +107,17 @@ def parse_targets(value: object) -> Optional[FrozenSet[Target]]:
     return frozenset(targets)
 
 
+def parse_max_answer_tokens(value: object) -> Optional[int]:
+    """The answer length limit: the default when unset, ``None`` when set to a bad value."""
+    if value is None:
+        return DEFAULT_MAX_ANSWER_TOKENS
+    text = value.strip() if isinstance(value, str) else ""
+    if not (text.isascii() and text.isdigit() and len(text) <= len(str(MAX_ANSWER_TOKENS_LIMIT))):
+        return None
+    number = int(text)
+    return number if 1 <= number <= MAX_ANSWER_TOKENS_LIMIT else None
+
+
 def load_live_settings(env: Mapping[str, str]) -> Optional[LiveSettings]:
     """Return settings only when every required value is present and valid."""
     origin = _https_origin(env.get(ENV_BACKEND_URL))
@@ -108,11 +125,13 @@ def load_live_settings(env: Mapping[str, str]) -> Optional[LiveSettings]:
     issuer = _claim_text(env.get(ENV_TOKEN_ISSUER))
     audience = _claim_text(env.get(ENV_TOKEN_AUDIENCE))
     targets = parse_targets(env.get(ENV_APPROVED_TARGETS))
+    max_answer_tokens = parse_max_answer_tokens(env.get(ENV_MAX_ANSWER_TOKENS))
     if (
         origin is None
         or issuer is None
         or audience is None
         or targets is None
+        or max_answer_tokens is None
         or not isinstance(secret_text, str)
         or len(secret_text) < MIN_SERVICE_SECRET_LENGTH
         or secret_text != secret_text.strip()
@@ -125,6 +144,7 @@ def load_live_settings(env: Mapping[str, str]) -> Optional[LiveSettings]:
         token_issuer=issuer,
         token_audience=audience,
         approved_targets=targets,
+        max_answer_tokens=max_answer_tokens,
     )
 
 
@@ -134,5 +154,7 @@ def openai_provider_config(settings: LiveSettings, system_prompt: str) -> Provid
         provider=OPENAI_PROVIDER,
         destination=OPENAI_DESTINATION,
         targets=settings.approved_targets,
-        generation=GenerationSettings(max_tokens=256, temperature=0.4, system_prompt=system_prompt),
+        generation=GenerationSettings(
+            max_tokens=settings.max_answer_tokens, temperature=0.4, system_prompt=system_prompt
+        ),
     )

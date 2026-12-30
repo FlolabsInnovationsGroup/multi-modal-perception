@@ -119,7 +119,7 @@ class ErrorMappingTests(unittest.TestCase):
 
 class SuccessMappingTests(unittest.TestCase):
     def test_success_body_matches_backend_format(self):
-        """B6.23: result, model, file_type, total_tokens, provider_request_id (+ request_id)."""
+        """B6.23: result, model, file_type, the three token counts, provider_request_id (+ request_id)."""
         usage = (UsageEntry(Operation.GENERATE_TEXT, "gpt-4o-mini", input_tokens=10, output_tokens=5,
                             total_tokens=15, provider_request_id="req_chat_1"),)
         result = success(usage)
@@ -127,24 +127,30 @@ class SuccessMappingTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(set(body), SUCCESS_FIELDS)
         self.assertEqual(body, {"result": "Synthetic answer", "model": "gpt-4o-mini", "file_type": "text",
-                                "total_tokens": 15, "provider_request_id": "req_chat_1",
+                                "total_tokens": 15, "prompt_tokens": 10, "completion_tokens": 5,
+                                "provider_request_id": "req_chat_1",
                                 "request_id": result.request_id})
         json.dumps(body)
 
     def test_generation_step_supplies_usage_for_audio(self):
         usage = (
-            UsageEntry(Operation.TRANSCRIBE_AUDIO, "gpt-4o-mini-transcribe", total_tokens=40, provider_request_id="req_tr_1"),
-            UsageEntry(Operation.GENERATE_TEXT, "gpt-4o-mini", total_tokens=15, provider_request_id="req_chat_1"),
+            UsageEntry(Operation.TRANSCRIBE_AUDIO, "gpt-4o-mini-transcribe", input_tokens=30, output_tokens=10,
+                       total_tokens=40, provider_request_id="req_tr_1"),
+            UsageEntry(Operation.GENERATE_TEXT, "gpt-4o-mini", input_tokens=12, output_tokens=3,
+                       total_tokens=15, provider_request_id="req_chat_1"),
         )
         status, body = to_http(success(usage, file_type=FileType.AUDIO))
         self.assertEqual((status, body["file_type"], body["total_tokens"], body["provider_request_id"]),
                          (200, "audio", 15, "req_chat_1"))
+        self.assertEqual((body["prompt_tokens"], body["completion_tokens"]), (12, 3))
 
     def test_unreported_usage_is_null_not_zero(self):
         for usage in ((), (UsageEntry(Operation.GENERATE_TEXT, "gpt-4o-mini"),)):
             with self.subTest(usage=len(usage)):
                 _, body = to_http(success(usage))
                 self.assertIsNone(body["total_tokens"])
+                self.assertIsNone(body["prompt_tokens"])
+                self.assertIsNone(body["completion_tokens"])
                 self.assertIsNone(body["provider_request_id"])
 
     def test_unknown_result_types_are_refused(self):
