@@ -1,15 +1,19 @@
 """ChatGPT data export, ``conversations.json`` (memory pack S2.2). Beta.
 
-OpenAI does not document the file. What is read here is the layout that public open-source importers
-agree on; it has not been checked against a real export:
+OpenAI does not document the file, and it changes. What is read here follows the format notes of the
+open-source importer convoviz (November 2026) and the code of others, looked up on 2026-12-30. It has
+not been checked against a real export:
 
-- a list of conversations, each with ``mapping``: message nodes that point to their ``parent``;
+- a list of conversations, each with ``mapping``: message nodes that point to their ``parent``. Newer
+  exports leave out ``children`` and ``recipient``, so neither is needed;
+- a part of a message is text, an object with text, or a pointer to a picture or file;
 - editing a prompt or asking again makes a second branch. ``current_node`` is the end of the one
   the user sees. Only that one is imported; the messages of the others are counted.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -17,19 +21,23 @@ from typing import Any
 from memory.extraction.types import NormalizedMessage
 from memory.imports.base import Capabilities
 from memory.imports.conversations import ConversationsAdapter, path_to_root, text_id
-from memory.imports.files import clean
+from memory.imports.files import clean, iso_time
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MILLISECONDS = 1e11  # a larger number of seconds would be after the year 5000
+_CITATION = re.compile("\ue200[^\ue200\ue201]*\ue201")  # marks for links to sources, unreadable as text
 _ROLES = ("user", "assistant", "system", "tool")
 
 
 def _time(value: object) -> datetime | None:
-    """Seconds since 1970. Raises ``ValueError`` or ``OverflowError`` for anything else."""
+    """Seconds or milliseconds since 1970, or ISO text. Raises ``ValueError`` or ``OverflowError`` otherwise."""
     if value is None:
         return None
+    if isinstance(value, str):
+        return iso_time(value)
     if type(value) not in (int, float):
         raise ValueError("not a time")
-    return _EPOCH + timedelta(seconds=value)
+    return _EPOCH + timedelta(seconds=value / 1000 if value > _MILLISECONDS else value)
 
 
 def _text(content: object, found: Counter) -> str:
@@ -44,10 +52,10 @@ def _text(content: object, found: Counter) -> str:
         raise ValueError("no parts")
     texts = []
     for part in parts:
-        if isinstance(part, dict) and part.get("content_type") == "audio_transcription":
+        if isinstance(part, dict) and part.get("content_type") in ("text", "audio_transcription"):
             part = part.get("text")
         if isinstance(part, str):
-            texts.append(clean(part))
+            texts.append(clean(_CITATION.sub("", part)))
         else:
             found["attachment_not_imported"] += 1
     return "\n\n".join(filter(None, texts))
@@ -129,7 +137,8 @@ class ChatGPTAdapter(ConversationsAdapter):
         if isinstance(metadata, dict) and metadata.get("is_visually_hidden_from_conversation"):
             found["hidden_message"] += 1
             return None
-        if message.get("recipient") not in (None, "all"):  # the assistant talking to a tool
+        thinking = message.get("channel") == "analysis" or isinstance(metadata, dict) and metadata.get("is_thinking_preamble_message")
+        if thinking or message.get("recipient") not in (None, "all"):  # to itself, or to a tool
             found["other_content"] += 1
             return None
         text = _text(message.get("content"), found)

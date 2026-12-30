@@ -37,6 +37,7 @@ items = rank_items(found)                                   # for POST /memory/r
 - Every search and list puts the caller's conditions into the SQL. `memory/access/filters.py` is the access table of the architecture (guide of 21 December, page 13).
 - Run `fill_embeddings` in a background job after memories were approved, until it returns 0.
 - After a chat, message or file was deleted, call `forget_chat`, `forget_messages` or `forget_documents`; call `forget_account` before a user row is deleted. `forget_messages` returns the summaries that must be made again.
+- ChatGPT and Claude exports: unpack the archive safely first (seat M1, S2.1; some exports hold a second archive). Then `validate`, show the user its `diagnostics`, and `enumerate_records`. `missing_part` means that a numbered file is not there, so chats are missing. Neither company documents its format, and ChatGPT's changed during 2026: the readers follow the [format notes of convoviz](https://github.com/mohamed-chs/convoviz/blob/main/docs/dev/export-format.md) and the code of other open-source importers, looked up on 2026-12-30.
 - Never log `Hit.query` or `Found.text`: they hold what the user wrote.
 
 ## What the database needs

@@ -1,11 +1,14 @@
 """Claude data export, ``conversations.json`` (memory pack S3.2). Beta.
 
-Anthropic does not document the file. What is read here is the layout that public open-source
-importers agree on; it has not been checked against a real export:
+Anthropic does not document the file. What is read here follows the code of the open-source importers
+of Cherry Studio, LibreChat, Unsloth and claude-mem, looked up on 2026-12-30. It has not been checked
+against a real export:
 
 - a list of conversations, each with ``uuid``, ``name`` and ``chat_messages``;
 - a message has a ``sender`` ("human" or "assistant"), ``content`` blocks and the older plain ``text``;
-- newer exports name the ``parent_message_uuid``. Then only the version the user sees last is imported.
+- ``text`` can hold placeholders where a tool was used, so the blocks come first;
+- newer exports name the ``parent_message_uuid``, and some the ``current_leaf_message_uuid``. Then only
+  the version the user sees last is imported.
 """
 
 from __future__ import annotations
@@ -41,18 +44,20 @@ def _text(message: dict, found: Counter) -> str:
     return "\n\n".join(filter(None, texts))
 
 
-def _shown(items: list[dict]) -> list[dict]:
-    """The messages of the version that ends with the last message in the file.
+def _shown(items: list[dict], current: object) -> list[dict]:
+    """The messages of the version that ends with ``current``, else with the last message in the file.
 
     All of them when the parents do not form one tree: then nothing says which belong together.
     """
     by_id = {item.get("uuid"): item for item in items if isinstance(item.get("uuid"), str)}
-    parents = {key: item.get("parent_message_uuid") for key, item in by_id.items()}
-    if len(by_id) != len(items) or not all(isinstance(parent, str) for parent in parents.values()):
+    parents = {key: item.get("parent_message_uuid", 0) for key, item in by_id.items()}
+    if len(by_id) != len(items) or not all(parent is None or isinstance(parent, str) for parent in parents.values()):
         return items
-    if len({parent for parent in parents.values() if parent not in by_id}) != 1:  # the one name of the start
+    # The start has no parent, or one made-up id that all first messages share. No parents at all is an old export.
+    if len({parent for parent in parents.values() if parent not in by_id}) != 1 or not any(parents.values()):
         return items
-    return [by_id[key] for key in path_to_root(parents, items[-1]["uuid"])]
+    end = current if isinstance(current, str) and current in by_id else items[-1]["uuid"]
+    return [by_id[key] for key in path_to_root(parents, end)]
 
 
 class ClaudeAdapter(ConversationsAdapter):
@@ -81,7 +86,7 @@ class ClaudeAdapter(ConversationsAdapter):
             raise ValueError("no messages")
         items = [message for message in item["chat_messages"] if isinstance(message, dict)]
         found["malformed_message"] += len(item["chat_messages"]) - len(items)
-        shown = _shown(items) if items else []
+        shown = _shown(items, item.get("current_leaf_message_uuid")) if items else []
         found["message_in_other_version"] += len(items) - len(shown)
 
         messages: list[NormalizedMessage] = []

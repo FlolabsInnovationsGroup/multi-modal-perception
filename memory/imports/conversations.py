@@ -96,6 +96,7 @@ class ConversationsAdapter(BaseMemoryAdapter):
                 files.append(entry)
             else:
                 found["file_without_conversations"] += 1
+        found["missing_part"] = self._missing_parts(manifest.entries)
         diagnostics = tuple(f"{count} {reason}" for reason, count in sorted(found.items()) if count)
         if not files:
             raise UnsupportedFormat(
@@ -144,6 +145,16 @@ class ConversationsAdapter(BaseMemoryAdapter):
             return folder, int(match[1]) if match and match[1] else -1, name
 
         return sorted(set(entries), key=order)
+
+    @staticmethod
+    def _missing_parts(entries: Sequence[str]) -> int:
+        """Gaps in the numbers of a split export: 000 and 002 without 001."""
+        parts: dict[str, set[int]] = {}
+        for entry in entries:
+            folder, _, name = entry.rpartition("/")
+            if (match := _FILE.fullmatch(name)) and match[1]:
+                parts.setdefault(folder, set()).add(int(match[1]))
+        return sum(max(numbers) - min(numbers) + 1 - len(numbers) for numbers in parts.values())
 
     def _records(self, root: str, entry: str, seen: set[str], found: Counter) -> Iterator[NormalizedRecord]:
         """The conversations of one file. Raises ``Refused`` when the file cannot be read to its end."""

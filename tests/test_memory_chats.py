@@ -133,6 +133,21 @@ class ChatGPTTests(ReaderTests):
         self.assertEqual([(m.role, m.text) for m in record.messages], [("user", "spoken words\n\nlook"), ("assistant", "done"), ("unknown", "odd role")])
         self.assertEqual(found, {"hidden_message": "1", "attachment_not_imported": "1", "other_content": "3"})
 
+    def test_newer_exports(self):
+        """Without children and recipient, with text objects, other times and marks for sources."""
+        parts = [{"content_type": "text", "text": "from an object"}, {"content_type": "text"}, "plain"]
+        chat = chatgpt(
+            node("a", None, "user", content={"content_type": "text", "parts": parts}, time="2026-05-01T10:00:00Z"),
+            node("p", "a", "assistant", "let me look", metadata={"is_thinking_preamble_message": True}),
+            node("q", "p", "assistant", "hm", channel="analysis"),
+            node("b", "q", "assistant", "Oslo\ue200cite\ue202turn0search3\ue201 is cold", time=1_767_225_600_500, channel="final"))
+        for item in chat["mapping"].values():
+            del item["children"], item["message"]["recipient"]
+        record, found = self.one(self.adapter, chat)
+        self.assertEqual([m.text for m in record.messages], ["from an object\n\nplain", "Oslo is cold"])
+        self.assertEqual([m.timestamp.isoformat() for m in record.messages], ["2026-05-01T10:00:00+00:00", "2026-01-01T00:00:00.500000+00:00"])
+        self.assertEqual(found, {"attachment_not_imported": "1", "other_content": "2"})
+
     def test_missing_and_broken_fields(self):
         broken = chatgpt(
             node("r", None), node("a", "r", "user", "kept", time="yesterday"), node("b", "a", "user", "x", content=None),
@@ -172,11 +187,28 @@ class ClaudeTests(ReaderTests):
         record, found = self.one(self.adapter, claude(*messages))
         self.assertEqual(([m.text for m in record.messages], found), (["I live in Oslo", "Cold"], {"message_in_other_version": "2"}))
 
+    def test_the_version_the_export_names_and_a_start_without_a_parent(self):
+        for start in (None, START):
+            messages = [said("m1", "human", "I live in Rome", parent_message_uuid=start), said("m2", "assistant", "Nice", parent_message_uuid="m1"),
+                        said("m3", "human", "I live in Oslo", parent_message_uuid=start), said("m4", "assistant", "Cold", parent_message_uuid="m3")]
+            for current, expected in ((None, "Oslo"), ("gone", "Oslo"), (["m2"], "Oslo"), ("m4", "Oslo"), ("m2", "Rome")):
+                record, found = self.one(self.adapter, claude(*messages, current_leaf_message_uuid=current))
+                self.assertEqual((record.messages[0].text, len(record.messages), found), (f"I live in {expected}", 2, {"message_in_other_version": "2"}))
+        messages = [said(f"m{n}", "human", str(n), parent_message_uuid=None) for n in range(3)]  # no parents at all
+        self.assertEqual(len(self.one(self.adapter, claude(*messages))[0].messages), 3)
+
+    def test_a_placeholder_is_not_the_answer(self):
+        real = [{"type": "text", "text": "the real answer"}]
+        record, _ = self.one(self.adapter, claude(said("m1", "assistant", "This block is not supported on your device.", blocks=real)))
+        self.assertEqual(record.messages[0].text, "the real answer")
+
     def test_unclear_parents_lose_nothing(self):
         for parents in ((START, "gone", "m2"), (None, "m1", "m2"), (START, 5, "m2")):
             messages = [said(f"m{n}", "human", str(n), parent_message_uuid=parent) for n, parent in enumerate(parents, 1)]
             record, found = self.one(self.adapter, claude(*messages))
             self.assertEqual(([m.text for m in record.messages], found), (["1", "2", "3"], {}), parents)
+        messages = [said("m1", "human", "1"), said("m2", "human", "2", parent_message_uuid="m1"), said("m3", "human", "3")]
+        self.assertEqual(len(self.one(self.adapter, claude(*messages))[0].messages), 3)  # two do not say where they belong
 
     def test_what_is_not_text_is_counted(self):
         blocks = [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "one"}, {"type": "tool_use", "name": "x"}, {"type": "text", "text": "two"}]
@@ -240,7 +272,7 @@ class BothTests(ReaderTests):
             self.write({"user": "x"}, "user.json")
             checked, records = self.read(adapter)
             self.assertEqual([record.record_id for record in records], ["c1", "c2", "c10"])
-            self.assertEqual((checked.diagnostics, checked.provider), (("1 other_file",), adapter.provider))
+            self.assertEqual((checked.diagnostics, checked.provider), (("7 missing_part", "1 other_file"), adapter.provider))
 
     def test_the_same_chat_twice_counts_once(self):
         for adapter, make in self.each():
