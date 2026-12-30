@@ -18,10 +18,19 @@ import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Mapping
 
 HERE = Path(__file__).resolve().parent
 BANNED_VERSIONS = {"1.82.7", "1.82.8"}
 TESTED_VERSION = "1.108.8"
+
+
+def missing_minicpm(config_text: str, env: Mapping[str, str]) -> list[str]:
+    """The MiniCPM settings that are empty although its entry is switched on. LiteLLM would then
+    send the user's text and image to api.openai.com instead."""
+    active = [line for line in config_text.splitlines() if not line.lstrip().startswith("#")]
+    return [name for name in ("MINICPM_BASE_URL", "MINICPM_API_KEY")
+            if any(f"os.environ/{name}" in line for line in active) and not (env.get(name) or "").strip()]
 
 
 def main() -> int:
@@ -50,6 +59,10 @@ def main() -> int:
         print(f"loaded {args.env_file}")
     if not os.environ.get("LITELLM_MASTER_KEY"):
         print("LITELLM_MASTER_KEY is not set. Put it in .env; see deploy/florouter/.env.example.", file=sys.stderr)
+        return 1
+    missing = missing_minicpm(args.config.read_text(encoding="utf-8"), os.environ)
+    if missing:
+        print(f"MiniCPM is switched on in {args.config.name}, but not set: {', '.join(missing)}.", file=sys.stderr)
         return 1
 
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")  # LiteLLM prints non-ASCII at startup

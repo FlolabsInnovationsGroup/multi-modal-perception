@@ -575,3 +575,7 @@ Not covered: no real backend, HTTPS, staging settings or OpenAI call. Values for
 Scope revision and CODEX handoff were authorized by the requesting user on 2026-09-18. Review disposition: [Indra review resolution](review-record.md). Current documents are ready for team review; acceptance of their detailed wording/contract is pending.
 
 Documentation validation results are recorded in [revision verification](review-record.md). They are not application or security-test results.
+
+### Independent MiniCPM FloRouter bridge, draft, 2026-12-30
+
+This is a **separate, opt-in company-key MiniCPM experiment**, not approval or completion of the T8.2 customer-key `/v1/route/suggest` → `/provider/invoke` contract. The latter remains unchanged. It is switched off by default (`MINICPM_ENABLED`). Code: `services/minicpm_florouter.py`, `api/minicpm_route.py`, the switch in `main.py`. Tests: `tests/florouter/test_minicpm_bridge.py` (real FloRouter, mocked LiteLLM) and `tests/test_minicpm_switch.py`. Checked by hand with the real LiteLLM 1.108.8 and a fake MiniCPM server. Not verified: a real GPU server. See `docs/minicpm-florouter-bridge.md` for the interface, limits, evidence and release gates.

@@ -45,6 +45,16 @@ models:
     tags: [vision]
     context_window: 1048576
 
+  # MiniCPM-V 4.6: off until its GPU server exists, so nobody can choose a model that cannot
+  # answer. Uncomment together with the entry in deploy/florouter/litellm.config.yaml, raise
+  # `version`, and set context_window to the server's --max-model-len. Then it can be chosen by
+  # name; automatic routing waits for FloBench scores. Not `local`: the host is not known yet.
+  # >>> minicpm
+  # - name: minicpm-v-4.6
+  #   tags: [vision]
+  #   context_window: 8192
+  # <<< minicpm
+
   # Added 2026-12-19 (T8.1): OpenAI's replacement for gpt-4o-mini, for requests on a user's
   # own OpenAI key (FloBrain asks /v1/route/suggest, then multi-modal's /provider/invoke runs
   # it). Not routable until FloBench scores it (FR-5). Kept last, so it is never the

@@ -900,3 +900,7 @@ These are team responsibilities, not user roles implemented by this service.
 | Staging/release/rollback | Lead + platform/backend | Provide tested artifact and failure/rollback evidence | T6/T7 |
 
 Named teammate assignments are not provided. The lead assigns humans to the suggested roles in the plan; AI must not invent names or commitments. Responsibility transfer does not remove security acceptance checks.
+
+### Independent MiniCPM FloRouter bridge, draft, 2026-12-30
+
+This is a **separate, opt-in company-key MiniCPM experiment**, not approval or completion of the T8.2 customer-key `/v1/route/suggest` → `/provider/invoke` contract. The latter remains unchanged. It is switched off by default (`MINICPM_ENABLED`). Code: `services/minicpm_florouter.py`, `api/minicpm_route.py`, the switch in `main.py`. Tests: `tests/florouter/test_minicpm_bridge.py` (real FloRouter, mocked LiteLLM) and `tests/test_minicpm_switch.py`. Checked by hand with the real LiteLLM 1.108.8 and a fake MiniCPM server. Not verified: a real GPU server. See `docs/minicpm-florouter-bridge.md` for the interface, limits, evidence and release gates.

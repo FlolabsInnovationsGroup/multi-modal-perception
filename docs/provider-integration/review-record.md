@@ -754,3 +754,10 @@ FloBrain's code (its main at `db39c60`) was compared with these routes, and its 
 
 - **Several pictures (asked for by the lead, 2026-12-31):** up to 20 in one request, like Claude's app.
 - **For the backend owner:** send the conversation's pictures as `image_files` parts, newest kept when over the limits, and leave out pictures this service refuses: a saved one would otherwise make every later message in that chat fail. A tested patch exists. Several pictures in one message also need a website and database change in FloBrain.
+
+## MiniCPM route `/minicpm/invoke` — decision pending, 2026-12-30
+
+**Not decided yet.** The route spends the company's FloRouter key and is outside the provider-integration scope, so it needs the owner's decision before anybody switches it on. The code is prepared so that merging alone opens nothing: the route exists only with `MINICPM_ENABLED=true`. The route guard test lists it so that the check stays exact; that is not an approval.
+
+- **To decide:** whether the backend may call this route; whether 4 requests at once and 30 a minute are right; who counts usage per user.
+- **Decision, name and date:** open.
