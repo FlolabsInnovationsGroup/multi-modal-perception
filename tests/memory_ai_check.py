@@ -28,7 +28,7 @@ from memory.extraction.spaces import STARTER_SPACES, Space
 from memory.extraction.types import ExtractionPolicy
 from memory.history.summary import SummaryError, summarise_block
 from memory.history.types import Turn
-from memory.model import ModelUnavailable
+from memory.model import ModelMisconfigured, ModelUnavailable
 from memory.openai_model import OpenAIJsonModel
 from memory.ranking.question_set import SearchRun, comparison_table, measure, parse_questions
 from memory.ranking.rerank import RankItem, order
@@ -70,8 +70,9 @@ async def check_connection(model, result: Result) -> None:
     try:
         await model.complete_json(system="Answer with JSON.", user='Return {"ok": true}.', schema=schema, timeout_s=30)
         result.check("connection", True, "the model answered")
-    except ModelUnavailable as exc:
+    except (ModelUnavailable, ModelMisconfigured) as exc:
         reason = {"AuthenticationError": "the key is wrong", "PermissionDeniedError": "the key may not use this model",
+                  "NotFoundError": "there is no such model, or the key may not use it",
                   "RateLimitError": "the account has no credit left or too many requests"}.get(str(exc), str(exc))
         result.check("connection", False, reason)
     except ValueError as exc:

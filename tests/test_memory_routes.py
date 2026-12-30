@@ -391,6 +391,35 @@ class FinalReviewTests(RouteTests):
         self.assertNotIn("Hunter22x", sent)
         self.assertIn("family", sent)
 
+    async def test_no_way_around_the_check_of_the_spaces(self):
+        for space in ({"key": "Work", "description": " " * 1000 + "password is Hunter22x"},
+                      {"key": "Work", "description": "a  " * 30 + "password is Hunter22x"},
+                      {"key": "Wifi password", "description": ": Hunter22x"}, {"key": "password", "description": "Hunter22x"}):
+            fake = quoting("I like tea")
+            response = await self.post("extract", extract_body(spaces=[space]), fake)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn("Hunter22x", fake.calls[0]["messages"][1]["content"])
+        fake = quoting("I like tea")
+        response = await self.post("extract", extract_body(spaces=[{"key": "password is Hunter22x"}]), fake)
+        self.assert_error(response, 422, "invalid_request")
+        self.assertEqual((fake.calls, "Hunter22x" in response.text), ([], False))
+
+    async def test_review_cannot_be_switched_off_yet(self):
+        """Until the real model was measured (Ahsan, 2026-12-30)."""
+        for path, body in (("extract", extract_body()), ("import", extract_body())):
+            for value, status in ((True, 200), (False, 422), (None, 422), (0, 422), ("true", 422)):
+                response = await self.post(path, body | {"policy": POLICY | {"require_review": value}}, quoting("I like tea"))
+                self.assertEqual(response.status_code, status, (path, value))
+        self.assertTrue(all(draft["requires_review"] for draft in (await self.post("extract", extract_body(), quoting("I like tea"))).json()["drafts"]))
+
+    async def test_a_model_that_refuses_our_requests(self):
+        body = {"records": [conversation(message(f"text {n}"), record_id=f"c-{n}") for n in range(5)], "policy": POLICY}
+        for path in ("extract", "import"):
+            fake = FakeOpenAI(lambda user: status_error(openai.BadRequestError, 400))
+            with self.assertLogs("api.memory_routes", "ERROR"):
+                self.assert_error(await self.post(path, body, fake), 503, "not_configured")
+            self.assertEqual(len(fake.calls), 3)
+
     async def test_a_caller_that_leaves_while_sending_is_not_a_crash(self):
         async def receive():
             return {"type": "http.disconnect"}

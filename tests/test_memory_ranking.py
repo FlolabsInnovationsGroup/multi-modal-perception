@@ -71,6 +71,20 @@ class RerankTests(unittest.TestCase):
         self.assertEqual(texts(result), ["b", "SECRET", "c", "a"])
         self.assertNotIn("k1", result.scores)
 
+    def test_secrets_never_go_to_the_model(self):
+        model = scoring({"a": 0.1, "b": 0.9, "c": 0.5}.get)
+        long = "word " * 5000 + "my password is hunter2-blue"  # found although it would be cut off
+        result = rank(model, items("a", "the password is hunter2-blue", "b", long, "c"))
+        self.assertNotIn("hunter2", model.calls[0]["user"])
+        self.assertEqual([len(json.loads(model.calls[0]["user"])["items"]), result.scores.keys()], [3, {"k0", "k2", "k4"}])
+        self.assertEqual((texts(result)[0], texts(result)[1], result.fallback), ("b", "the password is hunter2-blue", None))
+        found = items("a", "b")
+        for question in ("is my password hunter2-blue still valid?", "why " * 5000 + "my password is hunter2-blue"):
+            silent = scoring(lambda text: 1)
+            result = rank(silent, found, question=question)
+            self.assertEqual((silent.calls, result.fallback, texts(result)), ([], "withheld", ["a", "b"]))
+        self.assertEqual(rank(scoring(lambda text: 1), items("a", "my pin is 4471")).fallback, "nothing_to_rank")
+
     def test_nothing_to_rank_calls_no_model(self):
         model = scoring(lambda text: 1)
         for found in ([], items("a"), items("a", "S", private=("S",)), items("a", " ")):

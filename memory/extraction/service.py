@@ -21,17 +21,22 @@ from memory.extraction.types import (
     NormalizedRecord,
 )
 from memory.extraction.validation import build_candidates
-from memory.model import JsonModel, ModelMisconfigured, ModelUnavailable
+from memory.model import JsonModel, ModelMisconfigured, ModelRefused, ModelUnavailable
 from memory.settings import MemorySettings
 
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
 INVALID_OUTPUT = "invalid_output"
+REFUSED = "refused"  # the model does not accept the request; trying again does not help
 
 
 async def pause(seconds: float) -> None:
     await asyncio.sleep(seconds)
+
+
+def clock() -> float:
+    return asyncio.get_running_loop().time()
 
 
 def failed_conversations(outcomes: Iterable[ChunkOutcome]) -> dict[str, str]:
@@ -57,10 +62,12 @@ class ExtractionService:
         """One result per chunk, so a caller can save progress and stop between chunks.
 
         A failed chunk is reported in its result and does not stop the others. ``spaces`` are
-        the user's current spaces; without them the starter list is used. After ``outage_chunks``
-        outages in a row the rest is reported as unavailable without asking the model again.
+        the user's current spaces; without them the starter list is used. The rest is reported as
+        failed without asking the model again after ``outage_chunks`` outages or refusals in a row,
+        and after ``extract_deadline_s``: what is finished by then was paid for and must not be lost.
 
-        Raises ``ModelMisconfigured`` at once: no chunk can work then.
+        Raises ``ModelMisconfigured`` when no chunk can work: a wrong key, or a model that has refused
+        every request so far.
         """
         async for outcome in self._run(records, policy, self._space_book(policy, spaces)):
             yield outcome
@@ -95,13 +102,20 @@ class ExtractionService:
         # Before anything is sent. Private-only text never goes to an external model (ADR-017).
         if not policy.allow_external_extraction or policy.default_sensitivity == "private_only":
             raise ExtractionNotAllowed("The policy does not allow sending this text to an external model.")
-        outages = 0
+        outages = refusals = 0
+        answered = False
+        limit, deadline = self._settings.outage_chunks, clock() + self._settings.extract_deadline_s
         for chunk in chunk_records(records, policy.max_chunk_tokens or self._settings.max_chunk_tokens):
-            if outages >= self._settings.outage_chunks:
-                yield ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=UNAVAILABLE)
+            if refusals >= limit or outages >= limit or clock() >= deadline:
+                error = REFUSED if refusals >= limit else UNAVAILABLE
+                yield ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=error)
                 continue
             outcome = await self._extract_chunk(chunk, policy, book)
             outages = outages + 1 if outcome.error == UNAVAILABLE else 0
+            refusals = refusals + 1 if outcome.error == REFUSED else 0
+            answered = answered or outcome.error in (None, INVALID_OUTPUT)
+            if refusals >= limit and not answered:
+                raise ModelMisconfigured("the model refuses every request")
             yield outcome
 
     def _wait(self, exc: Exception, attempt: int) -> float:
@@ -121,6 +135,9 @@ class ExtractionService:
                     )
             except ModelMisconfigured:
                 raise
+            except ModelRefused:  # one text alone can cause this, so it does not end the import
+                logger.warning("Extraction chunk %s: the model refused the request", chunk.chunk_id)
+                return ChunkOutcome(chunk.chunk_id, chunk.provider, chunk.record_id, error=REFUSED)
             except ValueError as exc:
                 error, problems, cause = INVALID_OUTPUT, 1, type(exc).__name__
             except Exception as exc:  # noqa: BLE001 - one failed call must not end a whole import

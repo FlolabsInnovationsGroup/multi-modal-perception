@@ -119,6 +119,12 @@ class ImportSafetyTests(unittest.TestCase):
                           if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "include_router")
         self.assertEqual(included, ["health.router", "memory_routes.router", "openAI.router", "process.router", "provider_routes.router",
                                     "speech.router"])
+        # The memory routes use a decorator of their own, _route(path, body), which the list below cannot see.
+        memory_source = (REPO_ROOT / "api" / "memory_routes.py").read_text(encoding="utf-8")
+        memory_paths = [ast.literal_eval(node.args[0]) for node in ast.walk(ast.parse(memory_source))
+                        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_route"]
+        self.assertEqual(sorted(memory_paths), ["/capture", "/extract", "/history", "/import", "/rank", "/summarise"])
+        self.assertIn('APIRouter(prefix="/memory")', memory_source)
         routes = set()  # T5.7: a set of (method, path, file), so two files sharing a path both show
         for path in sorted((REPO_ROOT / "api").glob("*.py")):
             source = path.read_text(encoding="utf-8")

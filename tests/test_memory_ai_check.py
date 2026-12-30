@@ -13,7 +13,7 @@ import re
 import unittest
 from unittest import mock
 
-from memory.model import ModelUnavailable
+from memory.model import ModelMisconfigured
 from tests import memory_ai_check
 from tests.memory_fakes import candidate, document, load_golden
 
@@ -59,10 +59,12 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.failed, ["your facts only"])
 
     def test_a_wrong_key_stops_at_once(self):
-        model = FakeModel(error=ModelUnavailable("AuthenticationError"))
-        result = asyncio.run(memory_ai_check.run_checks(model))
-        self.assertEqual((result.failed, model.total_tokens), (["connection"], 100))
-        self.assertIn("the key is wrong", result.lines[0])
+        for error, shown in (("AuthenticationError", "the key is wrong"), ("NotFoundError", "no such model")):
+            with self.subTest(error=error):
+                model = FakeModel(error=ModelMisconfigured(error))  # what the real client raises
+                result = asyncio.run(memory_ai_check.run_checks(model))
+                self.assertEqual((result.failed, model.total_tokens), (["connection"], 100))
+                self.assertIn(shown, result.lines[0])
 
     def test_nothing_is_sent_without_run_or_without_a_key(self):
         with mock.patch.object(memory_ai_check, "AsyncOpenAI", side_effect=AssertionError("called")), \

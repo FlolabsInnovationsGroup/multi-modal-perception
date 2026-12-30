@@ -16,7 +16,7 @@ from openai import (
     UnprocessableEntityError,
 )
 
-from memory.model import ModelMisconfigured, ModelUnavailable
+from memory.model import ModelMisconfigured, ModelRefused, ModelUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class OpenAIJsonModel:
                 **self._options,
             )
         except (BadRequestError, UnprocessableEntityError):
-            raise ValueError("the model refused the request") from None
+            raise ModelRefused("the model refused the request") from None
         except (AuthenticationError, PermissionDeniedError, NotFoundError) as exc:
             raise ModelMisconfigured(type(exc).__name__) from None
         except (OpenAIError, ValueError) as exc:  # ValueError: the body of the response itself was broken

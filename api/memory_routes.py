@@ -26,7 +26,7 @@ from starlette.requests import ClientDisconnect
 from memory.capture.chat import CaptureResult, CaptureSwitch, capture_message, skip_reason
 from memory.extraction.chunking import chunk_records
 from memory.extraction.service import ExtractionService, failed_conversations
-from memory.extraction.spaces import Space, SpaceBook
+from memory.extraction.spaces import MAX_DESCRIPTION_LENGTH, Space, SpaceBook
 from memory.extraction.types import (
     ExtractionNotAllowed,
     ExtractionPolicy,
@@ -91,7 +91,7 @@ class RecordIn(_Body):
 
 class PolicyIn(_Body):
     allow_external_extraction: bool
-    require_review: bool = True
+    require_review: Literal[True] = True  # false can be allowed once the real model was measured
     default_sensitivity: Literal["normal", "sensitive", "private_only"] = "normal"
     allow_new_spaces: bool = True
 
@@ -112,16 +112,21 @@ class _WithSpaces(_Body):
     @model_validator(mode="after")
     def _check_spaces(self):
         SpaceBook(self.build_spaces())  # refuses empty, too long and repeated names
+        if any(must_stay(space.key, health_consent=True) for space in self.spaces or ()):
+            raise ValueError("a space name holds a secret")  # it cannot be left out: the answer names spaces by it
         return self
 
     def build_spaces(self) -> list[Space] | None:
         """Every AI call contains the names and descriptions; a description with a secret is left out."""
         if self.spaces is None:
             return None
-        return [
-            Space(space.key, "" if must_stay(space.description[:1000], health_consent=True) else space.description)
-            for space in self.spaces
-        ]
+        spaces = []
+        for space in self.spaces:
+            # Exactly what would be sent. Name and description together: "wifi password" and "hunter2".
+            text = " ".join(space.description.split())[:MAX_DESCRIPTION_LENGTH]
+            secret = any(must_stay(sent, health_consent=True) for sent in (text, f"{space.key}: {text.lstrip(' :=-')}"))
+            spaces.append(Space(space.key, "" if secret else text))
+        return spaces
 
 
 class ExtractIn(_WithSpaces):

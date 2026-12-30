@@ -12,6 +12,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from memory.imports.sensitive import must_stay
 from memory.model import JsonModel, ModelMisconfigured
 from memory.settings import MemorySettings
 from memory.tokens import cut
@@ -77,13 +78,19 @@ def _read_scores(doc: object, count: int) -> list[float]:
     return [scores[ref] for ref in range(1, count + 1)]
 
 
+def _has_secret(text: str) -> bool:
+    """Health details may be sent: the answer to this question is written by an outside model too."""
+    return bool(must_stay(text, health_consent=True))
+
+
 async def order(
     question: str, items: Sequence[RankItem], model: JsonModel, settings: MemorySettings | None = None
 ) -> Ranking:
     """The items, best first. ``items`` must already be permission-checked and in merge order.
 
-    Items the model does not see (private, or beyond the top) keep their place in the list; the
-    scored items are sorted into the places between them. Equal scores keep the merge order.
+    Items the model does not see (private, holding a password, key or card number, or beyond the
+    top) keep their place in the list; the scored items are sorted into the places between them.
+    Equal scores keep the merge order. A question with such a secret is not sent at all.
     """
     settings = settings or MemorySettings.from_env()
     items = tuple(items)
@@ -91,6 +98,12 @@ async def order(
         raise ValueError("every item needs its own key")
     places = [i for i, item in enumerate(items[: settings.rerank_top]) if item.may_leave and item.text.strip()]
     if len(places) < 2 or not question.strip():
+        return Ranking(items, {}, "nothing_to_rank")
+    # The whole texts, before anything is cut; in a thread, because long ones take a moment.
+    if await asyncio.to_thread(_has_secret, question):
+        return Ranking(items, {}, "withheld")
+    places = await asyncio.to_thread(lambda: [i for i in places if not _has_secret(items[i].text)])
+    if len(places) < 2:
         return Ranking(items, {}, "nothing_to_rank")
 
     payload = {

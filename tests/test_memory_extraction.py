@@ -26,7 +26,7 @@ from memory.extraction.types import (
     ExtractionUnavailable,
 )
 from memory.extraction.validation import dedup_key
-from memory.model import ModelMisconfigured, ModelUnavailable
+from memory.model import ModelMisconfigured, ModelRefused, ModelUnavailable
 from memory.settings import MemorySettings
 from memory.tokens import count_tokens
 from tests.memory_fakes import PAUSES, FakeExtractionClient, answering, candidate, document, load_golden, record
@@ -519,6 +519,47 @@ class ReviewFindingTests(unittest.TestCase):
         with self.assertRaises(ModelMisconfigured):
             run(client, [record(("user", "a cat")), record(("user", "a dog"), record_id="b")])
         self.assertEqual(len(client.calls), 1)
+
+    def outcomes(self, answers, count, **settings):
+        """What each of ``count`` conversations ends with; ``answers`` are given in turn, the last one again and again."""
+        def respond(user):
+            answer = answers[min(len(client.calls), len(answers)) - 1]
+            return answer if isinstance(answer, Exception) else document(user)
+
+        client = FakeExtractionClient(respond)
+        records = [record(("user", f"text {number}"), record_id=f"c{number}") for number in range(count)]
+
+        async def collect():
+            service = ExtractionService(client, MemorySettings(**settings))
+            return [outcome.error async for outcome in service.extract_chunks(records, POLICY)]
+
+        return asyncio.run(collect()), len(client.calls)
+
+    def test_a_refused_request_is_not_sent_again(self):
+        refused = ModelRefused("no")
+        self.assertEqual(self.outcomes([None, refused, None], 3), ([None, "refused", None], 3))  # one text alone: the rest goes on
+        self.assertEqual(self.outcomes([None, refused], 9), ([None] + ["refused"] * 8, 4))  # the rest without a call
+        self.assertEqual(self.outcomes([refused], 2), (["refused"] * 2, 2))
+
+    def test_a_model_that_refuses_everything_is_a_setup_problem(self):
+        with self.assertRaises(ModelMisconfigured):
+            self.outcomes([ModelRefused("no")], 9)
+        with self.assertRaises(ExtractionRejected):  # too few to say so
+            run(FakeExtractionClient(lambda user: ModelRefused("no")), [record(("user", "a"))])
+
+    def test_what_is_finished_at_the_deadline_is_kept(self):
+        now = [0.0]
+
+        def respond(user):
+            now[0] += 250
+            return document(user, candidate(re.search(r"text \d+", user)[0]))
+
+        client = FakeExtractionClient(respond)
+        records = [record(("user", f"text {number}"), record_id=f"c{number}") for number in range(6)]
+        with mock.patch("memory.extraction.service.clock", lambda: now[0]):
+            outcome = run(client, records, extract_deadline_s=600)
+        self.assertEqual((len(client.calls), [draft.value for draft in outcome.drafts]), (3, ["text 0", "text 1", "text 2"]))
+        self.assertEqual(outcome.failed, {"c3": "unavailable", "c4": "unavailable", "c5": "unavailable"})
 
     def test_an_outage_wins_over_a_bad_answer(self):
         def respond(user):

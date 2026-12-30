@@ -20,12 +20,21 @@ class MemorySettings:
     extract_timeout_s: int = 60
     retry_wait_ms: int = 1000
     retry_wait_max_ms: int = 20000
-    outage_chunks: int = 3  # after so many in a row the rest is not tried
+    outage_chunks: int = 3  # after so many outages or refusals in a row the rest is not tried
+    extract_deadline_s: int = 600  # after this no new piece is started; the finished ones are returned
     max_new_spaces: int = 3
     rerank_top: int = 40
     rerank_text_tokens: int = 300
     rerank_question_tokens: int = 500
     rerank_timeout_ms: int = 2500
+    # Search. The memory pack calls these RETRIEVAL_K_PER_SEARCH, RETRIEVAL_RRF_K and RETRIEVAL_MAX_QUERIES.
+    search_k: int = 40
+    search_rrf_k: int = 60
+    search_max_queries: int = 5
+    index_batch: int = 100
+    # Lists and exports.
+    list_page_max: int = 100
+    export_max_memories: int = 5000
     # Chat history. The caller sets the ceiling; these divide it.
     history_page_size: int = 50
     history_recent_percent: int = 60
