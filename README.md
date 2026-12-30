@@ -24,7 +24,7 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | `api/health.py` | Health route |
 | `api/process.py`, `api/openAI.py` | Multipart text/audio processing; protected only by the short-term `MULTIMODAL_API_KEY` check below |
 | `api/speech.py` | Speech routes `POST /transcribe` (raw audio to text) and `POST /synthesize` (text to WAV); use the process-global `OPENAI_API_KEY`; protected by the short-term key check |
-| `api/memory_routes.py`, `memory/` | Memory routes `POST /memory/...`: extraction, imports, capture, ranking, summaries, chat history. Stores nothing; protected by the short-term key check. See the [memory guide](docs/memory/README.md) |
+| `api/memory_routes.py`, `memory/` | Memory routes `POST /memory/...`: extraction, imports, capture, ranking, summaries, chat history. Stores nothing; protected by the short-term key check. See the [memory guide](docs/memory/README.md). `memory/access`, `memory/records` and `memory/search` are not used by this service: they are a library for the backend, see [access and search](docs/memory/access-and-search.md) |
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
 | `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache; a failed answer is an error (502, 503 or 504) and never repeats the input |

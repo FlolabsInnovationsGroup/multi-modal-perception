@@ -532,6 +532,19 @@ Not covered: no live route, no real backend token, no real provider call. Partia
 
 Not covered: no real backend, HTTPS, staging settings or OpenAI call. Values for `iss`/`aud` and the resolve reply shape follow the proposal until Ofon confirms C-3 and C-4.
 
+### Memory evidence — 2026-12-30 (seats M4 and M2, local)
+
+| Item | Detail |
+| --- | --- |
+| Task / owner / scope | Memory routes (M4) with the fixes from the review of pull request 42, and access, search, export, deletion and the ChatGPT and Claude readers (M2, a library no route uses). Asked for by Ahsan; not part of TC-01 to TC-14 |
+| Commands | `python -m unittest discover -s tests/provider_integration -p "test_*.py"`, `python -m unittest discover -s tests -p "test_*.py"`, `python -m pytest tests/florouter tests/flobench` |
+| Result | 740 service and memory tests passed, 8 skipped (7 need FloRouter's packages and passed in its own environment, 1 needs Postgres); FloRouter 382 passed, 1 skipped; FloBench 766 passed |
+| Postgres | The access, records and search tests passed on PostgreSQL 15.20 with pgvector 1.0.0, with psycopg 3 and with psycopg2 (76 tests, none skipped). CI does not have this database |
+| Integration | M2 ran against a local copy of FloBrain `feat/memory-s0-scaffold` (`4f9fb617`) with its models and `MemoryDomainService`: 4 scenarios passed. That test is not in this repository |
+| Mutation | 96 deliberate breaks of the new code, all noticed. Eight were missed at first and those tests were strengthened |
+
+Not covered: the real AI model, a real ChatGPT or Claude export, the real embedding model, real users, HTTPS. No independent reviewer yet.
+
 ### Documentation revision evidence
 
 Scope revision and CODEX handoff were authorized by the requesting user on 2026-09-18. Review disposition: [Indra review resolution](review-record.md). Current documents are ready for team review; acceptance of their detailed wording/contract is pending.

@@ -4,7 +4,11 @@ For whoever connects these routes to the FloBrain backend. Code: `memory/` (logi
 
 **What this is.** Text goes in, checked memory candidates, rankings, summaries and chat context come out. Nothing is stored here. **The backend checks permission, asks the user for approval, and saves.**
 
-**State, 2026-12-29.** Tested offline with a fake AI and invented data. Not tested with the real model, so quality is not known yet.
+**State, 2026-12-30.** Tested offline with a fake AI and invented data. Not tested with the real model, so quality is not known yet.
+
+**Do not send real conversations before the connection is protected.** This service is reached over plain HTTP on a public address today. Passwords and health details are held back only *inside* this service, so everything in a request, and the service key, can be read on the way. HTTPS or a private network is a condition for connecting these routes.
+
+Permissions, search, export, deletion and the ChatGPT and Claude readers are a library for the backend, not routes: see [access and search](access-and-search.md).
 
 ## Common rules
 
@@ -12,9 +16,9 @@ For whoever connects these routes to the FloBrain backend. Code: `memory/` (logi
 - JSON in and out. Unknown fields and wrong types are refused: `"false"` is not `false`.
 - Text goes to OpenAI with the service's own key (`OPENAI_API_KEY`, `OPENAI_MODEL`). `/memory/history` uses no AI.
 - `total_tokens` in an answer is what the request cost. Failed requests do not report it; the service log does.
-- **Secrets and health details:** `extract`, `import` and `capture` hold back messages with a password, key or card number. Health details go to the AI only with `health_consent: true`, the user's own yes. `summarise` leaves out messages with secrets but sends health details, because the chat already went to a model. `rank` checks nothing: it sends the question and every item with `may_leave: true`. Use `may_leave: false` for text that must stay. The check knows common English patterns, not everything, looks at each message alone, and holds back some harmless messages.
+- **Secrets and health details:** `extract`, `import` and `capture` hold back messages with a password, key or card number. Health details go to the AI only with `health_consent: true`, the user's own yes. `summarise` leaves out messages with secrets but sends health details, because the chat already went to a model. `rank` does not send a question or an item with a secret, but does send health details. Use `may_leave: false` for text that must stay. The check knows common English patterns, not everything, looks at each message alone, and holds back some harmless messages.
 - **Never set `OPENAI_LOG=debug` in production:** the OpenAI library then writes whole prompts to the log.
-- Calls run one after another. Use a background job with a timeout of 15 minutes or more for `extract` and `import`. When the caller hangs up, the work stops. A deployment can cut a request off: send it again.
+- Calls run one after another. Use a background job with a timeout of 15 minutes or more for `extract` and `import`: after 10 minutes no new piece is started, and what is finished comes back with the rest under `failed`. When the caller hangs up, the work stops. A deployment can cut a request off: send it again.
 - Limits per request: 1 MB, 50 pieces of about 1,500 tokens (about 200,000 English characters, fewer in other scripts), 100 spaces, 50 file names per turn, 200 turns for a summary. The last three are fixed. All other numbers are in `memory/settings.py`; `MEMORY_MAX_REQUEST_KB` and so on change them.
 - A piece never holds two conversations, so at most 50 conversations fit in one request. Chats with many short messages fit less, from about 70,000 characters. On a 413, send half.
 
@@ -28,7 +32,7 @@ Errors are `{"detail", "code", "retryable"}` and never repeat the request:
 | 422 | `invalid_request`, also for too many spaces, file names or turns | no |
 | 502 | `invalid_output`: the AI gave no usable answer | no |
 | 503 | `model_unavailable` | yes, later |
-| 503 | `not_configured`: no OpenAI key, a wrong one, or a wrong setting | no, somebody must fix it |
+| 503 | `not_configured`: no OpenAI key, a wrong one, a wrong setting, or a model that refuses every request | no, somebody must fix it |
 | 503 | none; the service key is missing or shorter than 32 characters | no, somebody must fix it |
 | 499 | `caller_gone`: only in logs | |
 
@@ -41,13 +45,13 @@ Errors are `{"detail", "code", "retryable"}` and never repeat the request:
 
 Only `allow_external_extraction` is required; the others show their defaults. `default_sensitivity` is `normal`, `sensitive` or `private_only`; `private_only` text is never sent.
 
-**Keep `require_review` true.** With false, a wrong label by the AI can turn somebody else's words, such as a quoted friend, into a memory without anybody checking.
+`require_review` can only be `true` for now. Without a review, a wrong label by the AI could turn somebody else's words, such as a quoted friend, into a memory. It can be allowed once the real model was measured.
 
 ```json
 "spaces": [{"key": "work", "description": "projects, colleagues"}]
 ```
 
-The user's **approved** spaces. Without the field, the seven starter spaces are used: `about_me`, `academics`, `work`, `home`, `health`, `money`, `other`. An empty list means only `other`. Up to 100, each with its own name of 1 to 64 characters. Names and descriptions are part of every AI call, so keep private details out of them. A known space comes back as you sent it, without spaces at the ends. `other` can always come back, with `space_is_new: false`, even if you did not send it: treat it as unsorted. At most 3 new spaces are proposed per request; the rest become `other`. A space the AI proposes comes back with `space_is_new: true` and a simple name such as `drone_racing` (up to 32 characters); create it only after the user says yes.
+The user's **approved** spaces. Without the field, the seven starter spaces are used: `about_me`, `academics`, `work`, `home`, `health`, `money`, `other`. An empty list means only `other`. Up to 100, each with its own name of 1 to 64 characters. Names and descriptions are part of every AI call, so keep private details out of them: a description with a secret is left out, and a name with one is refused (422). A known space comes back as you sent it, without spaces at the ends. `other` can always come back, with `space_is_new: false`, even if you did not send it: treat it as unsorted. At most 3 new spaces are proposed per request; the rest become `other`. A space the AI proposes comes back with `space_is_new: true` and a simple name such as `drone_racing` (up to 32 characters); create it only after the user says yes.
 
 `provider` is `chatgpt`, `claude`, `gemini`, `flobrain` or `other`.
 
@@ -67,7 +71,7 @@ Pasted text or notes. `health_consent` is optional.
 
 Answer: `drafts`, `chunks_total`, `chunks_failed`, `rejected_candidates`, `new_spaces`, `diagnostics`, `failed`, `withheld_by_category`, `total_tokens`.
 
-`failed` lists each conversation that was not read completely, once: `{"conversation_id", "error", "retryable"}`. `conversation_id` is your `record_id`; `error` is `unavailable` or `invalid_output`; decide by `retryable`. The drafts are still good. Sending such a conversation again can return the same drafts: join them by `dedup_key`. The same key can also appear twice in one answer: keep one draft and join the evidence. The key does not contain the user, so use it only within one user.
+`failed` lists each conversation that was not read completely, once: `{"conversation_id", "error", "retryable"}`. `conversation_id` is your `record_id`; `error` is `unavailable`, `invalid_output` or `refused` (the AI does not accept this request); decide by `retryable`. The drafts are still good. Sending such a conversation again can return the same drafts: join them by `dedup_key`. The same key can also appear twice in one answer: keep one draft and join the evidence. The key does not contain the user, so use it only within one user.
 
 A draft has `kind`, `subject`, `predicate`, `value`, `language`, `claim_type`, `confidence`, `evidence`, `tags`, `requires_review`, `recommended_action`, `dedup_key`, `space`, `space_is_new`. Each evidence item has a `quote` that is exactly `text[span_start:span_end]` of that message, counted in Unicode characters. Half an emoji, as cut-off exports contain, counts as one character and comes back as `?`.
 
@@ -96,7 +100,7 @@ One new chat message.
 
 Send results that are already permission-checked, in search order. `may_leave` must be `false` for private-only and regulated text: it is not sent and keeps its place. Answer: `keys` (best first), `scores`, `fallback`. Only the first 40 items are scored; later ones, and items that may not leave, keep their place and have no entry in `scores`.
 
-When the AI fails, this is still a 200: the keys keep their order and `fallback` is `timeout`, `unavailable`, `invalid_output` or `not_configured`. `nothing_to_rank` is normal: there were fewer than two items to score.
+When the AI fails, this is still a 200: the keys keep their order and `fallback` is `timeout`, `unavailable`, `invalid_output` or `not_configured`. `withheld` means that the question holds a secret and was not sent. `nothing_to_rank` is normal: there were fewer than two items to score.
 
 ### `POST /memory/summarise`
 
@@ -119,4 +123,4 @@ Send only the newest page of `turns` (50 is enough for most chats), oldest first
 
 ## Not available as a route
 
-The Gemini export reader (`memory/imports/gemini.py`) and opening the originals behind a short memory (`memory/capture/originals.py`) need the uploaded files or the chat database, which this service does not have.
+The readers for Gemini, ChatGPT and Claude exports (`memory/imports/`) and opening the originals behind a short memory (`memory/capture/originals.py`) need the uploaded files or the chat database, which this service does not have.

@@ -725,8 +725,17 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 
 ## Chat failures are errors, and the memory routes — 2026-12-29
 
-**Approved by Ahsan (2026-12-29), on branch `M4_ASH`; the service owner has not reviewed it yet.**
+**Asked for by Ahsan (2026-12-29), who also wrote the change, on branch `M4_ASH`. The lead and the backend owner have not approved it: their decision, with name and date, is needed here before a merge, because a merge deploys to production.**
 
 - **Chat failures:** `/process` and `/openAI` answer 504 on a timeout, 503 when OpenAI cannot be reached, is down or limits the rate, and 502 otherwise, with a fixed sentence. This replaces the 200 answer that repeated the whole prompt, which was kept on 2026-12-20 until FloBrain could take it. FloBrain `main` (`d024335c`) turns every error status into its own error in `brain/llm/multimodal_adapter.py`. Other callers of these routes are not known here: the owner should confirm there are none before this is released.
 - **Memory routes:** six routes under `/memory/`, behind the service key, using the company OpenAI key. Nothing is stored. See `docs/memory/README.md`.
 - **Open:** one real call to confirm the model accepts the strict JSON schemas; the quality of real answers.
+
+## Memory: access and search, and the review of pull request 42 — 2026-12-30
+
+**Asked for by Ahsan (2026-12-30), on branch `M4_M2_ASH`; the lead has not approved the wider scope yet.**
+
+- **Seat M2's part of memory is added as a library** (`memory/access`, `memory/records`, `memory/search`, ChatGPT and Claude readers). No route, no table, no new package. `AGENTS.md` leaves users and permissions to the FloBrain backend, and that stays so: this service never calls this code. FloBrain has to take it over before it has any effect.
+- **Fixed from the review of pull request 42:** secrets are kept out of ranking; the check of space names and descriptions can no longer be passed with padding; `require_review: false` is refused; a long import returns what is finished after 10 minutes; a request the model refuses is not repeated; the real-model check recognises a wrong key; the route list test covers the memory routes; the guide says that the connection must be protected first.
+- **Still open from that review:** the approval of the new `/process` and `/openAI` errors; HTTPS or a private network; one run with the real model; whether health details may be summarised without the user's yes (Ahsan kept it as it is, the privacy owner decides).
+- **Decisions about M2** are listed in `docs/memory/access-and-search.md`. Two differ from the memory documents and need the lead: what deleting a memory covers, and who may add a team memory by hand.
