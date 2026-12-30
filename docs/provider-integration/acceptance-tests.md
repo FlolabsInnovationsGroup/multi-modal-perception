@@ -375,6 +375,19 @@ R5-R9 are recorded follow-ups (marked skipped in the review findings).
 
 Not covered: no live route, no real backend token, no real provider call. Partial usage on failed requests is not in the error body; P-1 should ask Ofon whether billing needs it. A validation endpoint mapping was not requested in B6.21 and is not built.
 
+### Answer length and separate token counts on `/provider/*` evidence — 2026-12-31
+
+| Item | Detail |
+| --- | --- |
+| Scope | Two gaps found by running FloBrain's own token code against these routes offline. Approved by Mani on 2026-12-31 |
+| Answer length | `/provider/invoke` and `/provider/transcribe` used a fixed limit of 256 tokens, so long answers were cut whatever the server setting was. They now read `OPENAI_MAX_TOKENS`, the setting the old routes use. Default 1024 here (the old routes keep 256); allowed 1 to 16384; any other value answers 503 `NOT_CONFIGURED` |
+| Token counts | Successful replies also carry `prompt_tokens` and `completion_tokens` from the answer step. Two added fields; null when OpenAI reports no usage, as for `total_tokens` |
+| Files | `services/provider_integration/live/config.py`, `services/provider_integration/http_contract.py`; tests in `test_http_contract.py`, `test_live_routes.py`, `test_live_verifier.py` |
+| Red, then green | New tests failed before the change. After it: provider integration 292 (7 skipped without PyYAML), old routes 3, models 7, review fixes 12, service key 15, `/synthesize` 15 |
+| Joint check | FloBrain's `keys/token_service.py` (its main at `db39c60`) with these routes, fake keys, fake OpenAI and a simulated key endpoint: key check valid, chat used the user's key with a 1024 limit and returned 15 / 10 / 5 tokens, and a refused key gave `CREDENTIAL_REJECTED`. A one-time script, not part of the test suite |
+| Mutation | Each fails the tests: counts swapped, answer count dropped, counts taken from the transcription step, limit fixed at 256, no upper limit, a bad value ignored |
+| Not covered | A real key or the live server. FloBrain cannot use these routes until its own changes are made (see the review record). Transcription tokens are still not in the counts |
+
 ### `prompt_tokens` and `completion_tokens` in `/process` and `/openAI` evidence — 2026-12-30
 
 | Item | Detail |

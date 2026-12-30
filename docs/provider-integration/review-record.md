@@ -729,3 +729,18 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decided by the lead (2026-12-30):** `/process` and `/openAI` also return `prompt_tokens` and `completion_tokens`, the names FloBrain's usage records already use. `total_tokens` stays, so FloBrain keeps working without a change.
 
 - **For the backend owner:** save the two numbers in `record_chat_usage` and the usage summaries, which write 0 today.
+
+## User keys: gaps between FloBrain and this service — 2026-12-31
+
+FloBrain's code (its main at `db39c60`) was compared with these routes, and its token code was run against them offline. The token format and the key lookup reply match.
+
+**Decided by the lead (2026-12-31), done here:** the `/provider/*` routes take the answer length from `OPENAI_MAX_TOKENS` (default 1024) instead of a fixed 256, and also return `prompt_tokens` and `completion_tokens`.
+
+**For the backend owner, before user keys can work:**
+
+- Call `/provider/invoke` and `/provider/validate`, not `/invoke` and `/validate`.
+- Key check: send `{"operation": "generate_text", "model": "gpt-6-luna"}` and name only that target in the token. Store a null `reason_code` as empty text.
+- Replace the `gpt-4o-mini` models in the chat default and in the permitted targets, including those of saved keys.
+- Give chat the user, so it can choose the user's own key. Today it only looks for the platform key.
+
+**Open, for the lead and the backend owner:** whether a failed user key may ever be replaced by the company key (recommended: no, in line with the no-silent-switch rule), and whether chats on a user's own key count towards their monthly limit.

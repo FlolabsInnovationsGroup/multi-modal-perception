@@ -23,6 +23,7 @@ from services.provider_integration.config import ModuleConfig
 from services.provider_integration.handler import Handler
 from services.provider_integration.http_contract import MESSAGES
 from services.provider_integration.errors import ErrorCode
+from services.provider_integration.live.config import openai_provider_config
 from services.provider_integration.live.reader import BackendCredentialReader
 from services.provider_integration.live.verifier import JwksClient, JwtContextVerifier
 from services.provider_integration.orchestrator import Orchestrator
@@ -62,7 +63,7 @@ def tearDownModule():
 
 
 class RouteRig:
-    def __init__(self, adapter=None, configured=True):
+    def __init__(self, adapter=None, configured=True, provider_config=None):
         self.key = SigningKey("key-1")
         self.backend = FakeBackend([self.key])
         self.backend.resolve_ok()
@@ -71,7 +72,7 @@ class RouteRig:
         jwks = JwksClient(live_settings, transport=self.backend.transport(), clock=Clock(1000.0))
         self.verifier = JwtContextVerifier(live_settings, jwks=jwks, wall_clock=wall(NOW))
         orchestrator = Orchestrator(
-            config=ModuleConfig(limits=LOCAL_LIMIT_PROFILE, providers={"openai": make_provider_config()}),
+            config=ModuleConfig(limits=LOCAL_LIMIT_PROFILE, providers={"openai": provider_config or make_provider_config()}),
             reader=BackendCredentialReader(live_settings, transport=self.backend.transport()),
             adapters={"openai": self.adapter},
         )
@@ -111,7 +112,8 @@ class InvokeTests(RouteTestCase):
         response = await rig.call("/provider/invoke", token=token, json={"text": "Hello", "generation_model": "gpt-4o-mini"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"result": "Synthetic answer", "model": "gpt-4o-mini", "file_type": "text",
-                                           "total_tokens": None, "provider_request_id": None, "request_id": "req-invoke-1"})
+                                           "total_tokens": None, "prompt_tokens": None, "completion_tokens": None,
+                                           "provider_request_id": None, "request_id": "req-invoke-1"})
         self.assertEqual([call.key for call in rig.adapter.calls], [PROVIDER_KEY])
         self.assertEqual([body_json(r) for r in rig.backend.resolve_requests()], [{"context_token": token}])
         self.assertNotIn(token, response.text)
@@ -126,7 +128,7 @@ class InvokeTests(RouteTestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual((body["result"], body["provider_request_id"]), ("Real adapter answer", "req_chat_9"))
-        self.assertIsInstance(body["total_tokens"], int)
+        self.assertEqual((body["total_tokens"], body["prompt_tokens"], body["completion_tokens"]), (15, 10, 5))
         self.assertEqual(recorder.requests[0].headers["authorization"], f"Bearer {PROVIDER_KEY}")
 
     async def test_missing_or_bad_token_is_401_and_body_is_not_read(self):
@@ -296,6 +298,21 @@ class ConfigurationAndLeakTests(RouteTestCase):
                 response = await client.post("/provider/invoke", json={"text": "Hi", "generation_model": "gpt-4o-mini"},
                                              headers={"Authorization": "Bearer x.y.z"})
         self.assertError(response, 503, ErrorCode.NOT_CONFIGURED)
+
+    async def test_answer_length_setting_reaches_the_provider_request(self):
+        """OPENAI_MAX_TOKENS sets the answer length on this path too, not a fixed 256."""
+        for value, expected in ((None, 1024), ("700", 700)):
+            with self.subTest(value=value):
+                live_settings = settings(**({} if value is None else {"OPENAI_MAX_TOKENS": value}))
+                recorder = Recorder(chat_response("A long answer"))
+                adapter = OpenAIAdapter(BOTH, connect_timeout_seconds=5,
+                                        max_response_bytes=LOCAL_LIMIT_PROFILE.max_response_body_bytes,
+                                        transport=recorder.transport())
+                rig = RouteRig(adapter=adapter, provider_config=openai_provider_config(live_settings, "Synthetic prompt"))
+                response = await rig.call("/provider/invoke", token=rig.token(),
+                                          json={"text": "Hello", "generation_model": "gpt-4o-mini"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(body_json(recorder.requests[0])["max_completion_tokens"], expected)
 
     async def test_nothing_secret_reaches_logs(self):
         rig = RouteRig()
