@@ -38,7 +38,8 @@ class RecordingClient:
     async def _chat(self, **kwargs):
         self.chat_calls.append(kwargs)
         message = SimpleNamespace(content="Synthetic answer")
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=7))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)],
+                               usage=SimpleNamespace(total_tokens=7, prompt_tokens=5, completion_tokens=2))
 
     async def _transcribe(self, **kwargs):
         self.transcription_calls.append(kwargs)
@@ -75,7 +76,7 @@ class ChatRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_request_settings(self):
         service, client = make_service()
         answer, tokens = await service.generate_response("Hello there")
-        self.assertEqual((answer, tokens), ("Synthetic answer", 7))
+        self.assertEqual((answer, tokens), ("Synthetic answer", openai_service.TokenUsage(7, 5, 2)))
         self.assertEqual(len(client.chat_calls), 1)
         call = client.chat_calls[0]
         self.assertEqual(call["model"], openai_service.DEFAULT_MODEL)

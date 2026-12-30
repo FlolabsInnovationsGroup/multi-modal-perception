@@ -23,6 +23,7 @@ from api import openAI as openai_route
 from api import process as process_route
 from api import speech as speech_route
 from api.service_auth import ENV_VAR, MIN_KEY_LENGTH, SELF_AUTHENTICATED_PATHS, ServiceKeyMiddleware
+from services.openai_service import TokenUsage
 
 SERVICE_KEY = "test-service-key-redacted-0123456789abcdef"
 WRONG_KEY = "test-service-key-wrong-0123456789abcdefghij"
@@ -35,7 +36,7 @@ class FakeService:
 
     async def generate_multimodal_response(self, **kwargs):
         self.calls += 1
-        return "Synthetic answer", 7
+        return "Synthetic answer", TokenUsage(7, 5, 2)
 
     async def transcribe_audio(self, audio, filename):
         self.calls += 1
@@ -89,7 +90,7 @@ class ServiceKeyTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.post(path, headers={"Authorization": f"Bearer {SERVICE_KEY}"})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {"result": "Synthetic answer", "model": main_model(), "file_type": "text",
-                                                   "total_tokens": 7})
+                                                   "total_tokens": 7, "prompt_tokens": 5, "completion_tokens": 2})
 
     async def test_scheme_is_case_insensitive(self):
         response = await self.post(headers={"Authorization": f"bearer {SERVICE_KEY}"})

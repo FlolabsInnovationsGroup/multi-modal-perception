@@ -31,8 +31,11 @@ class PerceptionOutput(BaseModel):
 class PerceptionReply(PerceptionOutput):
     """Response body of /process and /openAI.
 
-    FloBrain records total_tokens as usage. It has no default, so a route that forgets it
-    fails its tests instead of reporting 0.
+    FloBrain records total_tokens as usage; its usage chart needs the question (prompt) and
+    answer (completion) counts too. None has a default, so a route that forgets one fails
+    its tests instead of reporting 0.
     """
 
     total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
