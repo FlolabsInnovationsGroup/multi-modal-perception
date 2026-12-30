@@ -1,0 +1,108 @@
+"""Claude data export, ``conversations.json`` (memory pack S3.2). Beta.
+
+Anthropic does not document the file. What is read here is the layout that public open-source
+importers agree on; it has not been checked against a real export:
+
+- a list of conversations, each with ``uuid``, ``name`` and ``chat_messages``;
+- a message has a ``sender`` ("human" or "assistant"), ``content`` blocks and the older plain ``text``;
+- newer exports name the ``parent_message_uuid``. Then only the version the user sees last is imported.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from memory.extraction.types import NormalizedMessage
+from memory.imports.base import Capabilities
+from memory.imports.conversations import ConversationsAdapter, path_to_root, text_id
+from memory.imports.files import clean, iso_time
+
+_ROLES = {"human": "user", "assistant": "assistant"}
+
+
+def _text(message: dict, found: Counter) -> str:
+    """The text blocks. Reasoning, tool calls and files are only counted."""
+    blocks = message.get("content")
+    texts = []
+    for block in blocks if isinstance(blocks, list) else ():
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+            texts.append(clean(block["text"]))
+        else:
+            found["other_content"] += 1
+    for name in ("attachments", "files"):
+        if isinstance(message.get(name), list):
+            found["attachment_not_imported"] += len(message[name])
+    if not blocks:  # older exports
+        plain = message.get("text")
+        if not isinstance(plain, str):
+            raise ValueError("no text")
+        texts.append(clean(plain))
+    return "\n\n".join(filter(None, texts))
+
+
+def _shown(items: list[dict]) -> list[dict]:
+    """The messages of the version that ends with the last message in the file.
+
+    All of them when the parents do not form one tree: then nothing says which belong together.
+    """
+    by_id = {item.get("uuid"): item for item in items if isinstance(item.get("uuid"), str)}
+    parents = {key: item.get("parent_message_uuid") for key, item in by_id.items()}
+    if len(by_id) != len(items) or not all(isinstance(parent, str) for parent in parents.values()):
+        return items
+    if len({parent for parent in parents.values() if parent not in by_id}) != 1:  # the one name of the start
+        return items
+    return [by_id[key] for key in path_to_root(parents, items[-1]["uuid"])]
+
+
+class ClaudeAdapter(ConversationsAdapter):
+    provider = "claude"
+    version = "0.1.0"
+    marker = "chat_messages"
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            provider=self.provider,
+            adapter_version=self.version,
+            formats=("zip", "json"),
+            methods=("archive_upload",),
+            limitations=(
+                "Beta: the format is not documented by Anthropic and was not checked against a real export.",
+                "Only conversations.json and its numbered parts. Projects and Claude's own memory are not read.",
+                "Only the version of a chat that the user saw last, when the export says which that is.",
+                "Attached files, reasoning and tool results are not imported.",
+            ),
+            required_configuration=(),
+        )
+
+    def _conversation(self, item: dict[str, Any], found: Counter) -> tuple[str, str, list[NormalizedMessage]]:
+        record_id = text_id(item.get("uuid"))
+        if not isinstance(item["chat_messages"], list):
+            raise ValueError("no messages")
+        items = [message for message in item["chat_messages"] if isinstance(message, dict)]
+        found["malformed_message"] += len(item["chat_messages"]) - len(items)
+        shown = _shown(items) if items else []
+        found["message_in_other_version"] += len(items) - len(shown)
+
+        messages: list[NormalizedMessage] = []
+        ids: set[str] = set()
+        for message in shown:
+            try:
+                message_id, text = text_id(message.get("uuid")), _text(message, found)
+                if message_id in ids:
+                    raise ValueError("repeated id")
+            except ValueError:
+                found["malformed_message"] += 1
+                continue
+            if not text:
+                continue
+            try:
+                time = iso_time(message["created_at"]) if message.get("created_at") is not None else None
+            except (ValueError, OverflowError):
+                found["unreadable_time"] += 1
+                time = None
+            ids.add(message_id)
+            role = _ROLES.get(message.get("sender"), "unknown") if isinstance(message.get("sender"), str) else "unknown"
+            messages.append(NormalizedMessage(message_id, role, text, time, messages[-1].message_id if messages else None))
+        name = item.get("name")
+        return record_id, clean(name) if isinstance(name, str) else "", messages

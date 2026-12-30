@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime
 from html import unescape
 from itertools import chain
 from pathlib import Path
@@ -34,6 +34,7 @@ from memory.imports.base import (
     Checkpoint,
     UnsupportedFormat,
 )
+from memory.imports.files import Refused, clean, is_safe, iso_time, locate
 from memory.settings import MemorySettings
 
 PEEK_BYTES = 4096  # enough for the first activity item
@@ -46,7 +47,6 @@ _HTML_PRODUCT = re.compile(rb'mdl-typography--title">([^<>]*)')
 _DRIVE_FOLDERS = frozenset({"drive", "google drive", "my drive"})  # the user's own files, whatever they look like
 _PROMPT_LABEL = re.compile(r"Prompted\s+")
 _OTHER_EVENT = re.compile(r"Used\s")  # opening a feature, not something the user wrote
-_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # not valid in UTF-8 text columns
 
 # Every alternative runs to its end mark or to the end of the text, so the scan is one pass.
 _TOKEN = re.compile(
@@ -58,14 +58,6 @@ _TOKEN = re.compile(
 )
 _BLOCKS = frozenset("p h1 h2 h3 h4 h5 h6 pre ul ol dl table blockquote hr section article".split())
 _LINES = frozenset("div tr dt dd".split())
-
-
-class _Refused(Exception):
-    """A file that is not read. The message is a reason code."""
-
-
-def _clean(text: str) -> str:
-    return _UNSTORABLE.sub("\ufffd", text).strip()
 
 
 def html_to_text(markup: str) -> str:
@@ -99,12 +91,7 @@ def html_to_text(markup: str) -> str:
         if tag == "pre":
             pre = opens
     lines = "\n".join(line.rstrip() for line in "".join(parts).split("\n"))
-    return _clean(re.sub(r"\n{3,}", "\n\n", lines))
-
-
-def _is_safe(entry: str) -> bool:
-    """A plain relative path. A colon covers drive letters and Windows alternate streams."""
-    return not any(ch in entry for ch in "\\:\x00") and all(part not in ("", ".", "..") for part in entry.split("/"))
+    return clean(re.sub(r"\n{3,}", "\n\n", lines))
 
 
 def _in_drive(entry: str) -> bool:
@@ -128,15 +115,6 @@ def _answer(item: dict) -> str:
     if not isinstance(parts, list) or not all(isinstance(p, dict) and isinstance(p.get("html"), str) for p in parts):
         raise ValueError("unexpected answer")
     return "\n\n".join(filter(None, (html_to_text(part["html"]) for part in parts)))
-
-
-def _timestamp(value: object) -> datetime:
-    """Raises ``ValueError`` or ``OverflowError`` unless this is a moment with a time zone that exists in UTC."""
-    moment = datetime.fromisoformat(value) if isinstance(value, str) else None
-    if moment is None or moment.tzinfo is None:
-        raise ValueError("not a timestamp")
-    moment.astimezone(timezone.utc)  # a store does this too, and must not fail on year 0 or 10000
-    return moment
 
 
 def _record(prompt: str, answer: str, timestamp: datetime | None) -> NormalizedRecord:
@@ -176,13 +154,13 @@ def _records(items: list, seen: set[str], found: Counter) -> Iterator[Normalized
         if not label and (english or not item.get("safeHtmlItem") or _OTHER_EVENT.match(title)):
             found["not_a_prompt"] += 1
             continue
-        prompt = _clean(title[label.end() :] if label else title)
+        prompt = clean(title[label.end() :] if label else title)
         if not prompt:
             found["malformed_item"] += 1
             continue
         if item.get("time") is not None:
             try:
-                timestamp = _timestamp(item["time"])
+                timestamp = iso_time(item["time"])
             except (ValueError, OverflowError):
                 found["unreadable_time"] += 1
         record = _record(prompt, answer, timestamp)
@@ -222,7 +200,7 @@ class GeminiAdapter(BaseMemoryAdapter):
     def detect(self, entries: Sequence[str], peek: Callable[[str, int], bytes]) -> bool:
         """Also true for a Gemini export we cannot import, so that ``validate`` can say why."""
         for entry in entries:
-            if not _is_safe(entry) or _in_drive(entry):
+            if not is_safe(entry) or _in_drive(entry):
                 continue
             name = entry.lower()
             if name.endswith((".html", ".htm")) and _GEMINI.search(entry.rpartition("/")[0]):
@@ -249,7 +227,7 @@ class GeminiAdapter(BaseMemoryAdapter):
         for entry in sorted(set(manifest.entries)):
             try:
                 items = self._activity(manifest.root, entry)
-            except _Refused as exc:
+            except Refused as exc:
                 found[str(exc)] += 1
                 continue
             if sum(1 for _ in _records(items, seen, found)):
@@ -286,7 +264,7 @@ class GeminiAdapter(BaseMemoryAdapter):
         for entry in sorted(set(manifest.detected_files.values())):
             try:
                 items = self._activity(manifest.root, entry)
-            except _Refused as exc:
+            except Refused as exc:
                 raise AdapterError(f"A detected file can no longer be used: {exc}.") from None
             for record in _records(items, seen, Counter()):
                 if position == max(done.position, 0) and last_id != done.last_record_id:
@@ -298,34 +276,30 @@ class GeminiAdapter(BaseMemoryAdapter):
             raise AdapterError("The checkpoint does not match this export.")
 
     def _activity(self, root: str, entry: str) -> list:
-        """The items of a JSON activity file. Raises ``_Refused`` for every other file."""
-        if not _is_safe(entry):
-            raise _Refused("unsafe_path")
+        """The items of a JSON activity file. Raises ``Refused`` for every other file."""
+        if not is_safe(entry):
+            raise Refused("unsafe_path")
         if _in_drive(entry):
-            raise _Refused("unrelated_file")
+            raise Refused("unrelated_file")
         other = "other_gemini_file" if _GEMINI.search(entry) else "unrelated_file"
         name = entry.lower()
         if not name.endswith((".json", ".html", ".htm")):
-            raise _Refused(other)
+            raise Refused(other)
         try:
-            base = Path(root).resolve(strict=True)
-            path = (base / entry).resolve(strict=True)
-            if not path.is_relative_to(base):
-                raise _Refused("unsafe_path")
-            with path.open("rb") as file:
+            with locate(root, entry).open("rb") as file:
                 start = file.read(PEEK_BYTES)
                 if name.endswith(".json") and not _ACTIVITY_START.match(start):
-                    raise _Refused(other)
+                    raise Refused(other)
                 data = start + file.read(self._max_bytes + 1 - len(start))
         except (OSError, ValueError, RuntimeError):
-            raise _Refused("unreadable_file") from None
+            raise Refused("unreadable_file") from None
         if len(data) > self._max_bytes:
-            raise _Refused("too_large_file")
+            raise Refused("too_large_file")
         if not name.endswith(".json"):
             titles = b" ".join(match[1] for match in _HTML_PRODUCT.finditer(data)).lower()
-            raise _Refused("html_activity_file" if b"gemini" in titles else other)
+            raise Refused("html_activity_file" if b"gemini" in titles else other)
         try:
             items = json.loads(data.decode("utf-8-sig", errors="replace"))
         except (ValueError, RecursionError):
-            raise _Refused("broken_json_file") from None
+            raise Refused("broken_json_file") from None
         return items  # a list: the file starts with "["
