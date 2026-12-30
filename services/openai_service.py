@@ -7,7 +7,7 @@ import os
 import re
 import time
 import wave
-from typing import Dict, NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional, Sequence
 
 from openai import AsyncOpenAI, OpenAIError
 from websockets.exceptions import WebSocketException
@@ -59,6 +59,38 @@ SYNTHESIS_INSTRUCTIONS = (
 )
 
 
+def image_media_type(data: bytes) -> Optional[str]:
+    """The picture's type from its first bytes, or None when OpenAI would not accept it.
+
+    PNG, JPEG, WEBP and GIF only (vision guide, checked 2026-12-31). The sender's file name
+    and Content-Type are not trusted.
+    """
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def picture_parts(images: Sequence[bytes]) -> list[dict]:
+    """Chat message parts for the pictures, in order; labelled when there are several."""
+    parts: list[dict] = []
+    for number, data in enumerate(images, start=1):
+        media_type = image_media_type(data)
+        if media_type is None:
+            raise ValueError("unsupported image type")
+        if len(images) > 1:
+            parts.append({"type": "text", "text": f"Picture {number}:"})
+        # "high" makes OpenAI shrink very large photos; "original" refuses them.
+        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+        parts.append({"type": "image_url", "image_url": {"url": url, "detail": "high"}})
+    return parts
+
+
 class TokenUsage(NamedTuple):
     """What OpenAI reported for one chat answer. All 0 when nothing was used or reported."""
 
@@ -97,15 +129,20 @@ class UltraFastOpenAIService:
         self._cache: Dict[str, str] = {}
         self._lock = asyncio.Lock()
 
-    async def generate_response(self, user_message: str) -> tuple[str, TokenUsage]:
+    async def generate_response(self, user_message: str, images: Sequence[bytes] = ()) -> tuple[str, TokenUsage]:
         normalized = user_message.strip()
         if not normalized:
             return "", TokenUsage()
 
+        content_parts: object = normalized
+        if images:
+            content_parts = [{"type": "text", "text": normalized}, *picture_parts(images)]
+
         cache_key = normalized.lower()
         start = time.monotonic()
 
-        cached = self._cache.get(cache_key)
+        # The cache knows only the text, so an answer about pictures never uses or fills it.
+        cached = None if images else self._cache.get(cache_key)
         if cached is not None:
             elapsed_ms = (time.monotonic() - start) * 1000
             return cached, TokenUsage()
@@ -115,7 +152,7 @@ class UltraFastOpenAIService:
                 model=DEFAULT_MODEL,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": normalized},
+                    {"role": "user", "content": content_parts},
                 ],
                 **chat_limits(MAX_TOKENS, TEMPERATURE, REASONING_EFFORT),
             )
@@ -129,8 +166,9 @@ class UltraFastOpenAIService:
                     completion_tokens=response.usage.completion_tokens,
                 )
 
-            async with self._lock:
-                self._cache[cache_key] = content
+            if not images:
+                async with self._lock:
+                    self._cache[cache_key] = content
 
             elapsed_ms = (time.monotonic() - start) * 1000
 
@@ -225,6 +263,7 @@ class UltraFastOpenAIService:
         text_input: str,
         audio_bytes: bytes,
         audio_filename: str = "audio.wav",
+        images: Sequence[bytes] = (),
     ) -> tuple[str, TokenUsage]:
         normalized_text = (text_input or "").strip()
         transcript = await self.transcribe_audio(audio_bytes, audio_filename)
@@ -239,7 +278,7 @@ class UltraFastOpenAIService:
         else:
             user_message = normalized_text
 
-        return await self.generate_response(user_message)
+        return await self.generate_response(user_message, images)
 
 
 def chat_limits(max_tokens: int, temperature: float, reasoning_effort: str) -> Dict[str, object]:

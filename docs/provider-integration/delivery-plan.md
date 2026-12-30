@@ -175,6 +175,19 @@ Approach R-D1 in the review record: the backend asks FloRouter's `/v1/route/sugg
 | Mutation | No read-back check: 2 failures. Text output allowed: 1. Error events ignored: 2. Response status not checked: 3. No size cap: 1. WebSocket errors not caught: 3 errors |
 | Not covered | A real call (needs a working company key; separate approval). How often the read-back check refuses good text, measured on that call. OpenAI does not state Realtime data retention (S-5). Customer-key synthesis stays deferred |
 
+### Pictures on `/process` evidence — 2026-12-31
+
+| Item | Detail |
+| --- | --- |
+| Scope | Picture input on the company-key route `/process`. Approved by Mani on 2026-12-31. Local only: no deployment, no real key, no API call |
+| Sources | OpenAI model page for `gpt-6-luna` (text and image input, Chat Completions) and images and vision guide (file types), checked 2026-12-31; message shape from the installed SDK 1.109.1 types |
+| Pictures | New optional uploads `image_files`: up to 20 pictures, PNG, JPEG, WEBP or GIF by content, at most 10 MB each and 20 MB together, sent in order to the chat model with `detail` `high`, labelled "Picture 1:" and so on when there are several. The count and size per picture match Claude's app (Anthropic's vision guide, checked 2026-12-31). The total stays under the web server's limit: it refused a 30 MB request and did not refuse one announced as 24 MB. `file_type` is `image`. The prompt cache is neither read nor filled. `/openAI` and `/provider/*` still take no pictures |
+| Files | `api/process.py`, `services/openai_service.py`, `tests/test_legacy_routes.py`; new `tests/test_process_images.py` (12) |
+| Red, then green | The picture tests failed before the change. After it: pictures 12, old routes 3, models 7, review fixes 12, service key 15, `/synthesize` 15, provider integration 292 (7 skipped without PyYAML). In one parallel run `test_deadline_includes_verification` (timing-based, code unchanged) failed once; it then passed 8 of 8 alone and in a full rerun of its group |
+| Joint check | FloBrain's real chat adapter (its main at `db39c60`) with the proposed picture change, against `/process` with a fake OpenAI: a 2 MB picture arrives byte for byte; pictures from the whole conversation arrive in order; over the limits the newest are kept; unsupported pictures are skipped and the chat still answers; plain chat is unchanged. A one-time script |
+| Mutation | Each fails the tests: cache read, cache filled, type check off, size check off, picture dropped, WAV taken for WEBP, only the first picture sent, count limit off, total limit off, labels off, a bad picture skipped silently |
+| Not covered | A real picture answered by OpenAI. FloBrain does not send pictures yet, and its website and database hold one picture per message. The token cost of many pictures was not measured. As with audio, an upload over 1 MB passes through a temporary file that is deleted after the request |
+
 ### Answer length and separate token counts on `/provider/*` evidence — 2026-12-31
 
 | Item | Detail |
