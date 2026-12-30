@@ -259,7 +259,7 @@ These are proposed conservative engineering limits for M1, not provider limits, 
 | Connections / cleanup | Connect at most 5 seconds; bounded cleanup at most 2 seconds, release capacity even on cleanup failure |
 | Concurrency | Shared per-process gate of 8 invocations/validations total; no waiting queue; ninth -> CAPACITY_EXCEEDED before credential access |
 | Retries / redirects | Zero application retries; SDK max_retries=0; redirects disabled; never retry an entire combined pipeline |
-| Text generation settings | Existing first-slice defaults: max_tokens=256, temperature=0.4; existing fixed system prompt passed explicitly in configuration |
+| Text generation settings | Existing first-slice defaults: max_tokens=256, temperature=0.4; existing fixed system prompt passed explicitly in configuration. Since 2026-12-31 the live routes take the limit from `OPENAI_MAX_TOKENS` (default 1024) |
 
 Apply total deadline using a monotonic clock after initial context-expiry verification. No sleep-based tests of the full 90 seconds: inject clock/barriers and use small test-only deadlines. Eight is a local resource guard, not tenant fairness or a fleet-wide quota. Those remain B7. Byte limits do not prove model context-window compatibility; provider token-limit errors are safely mapped, with no truncation or model switch.
 
@@ -269,7 +269,7 @@ Proposed first slice retains existing API families and model names: generation `
 
 Create one AsyncOpenAI session per lease, with the explicit key, fixed `https://api.openai.com/v1/` destination, no environment-key fallback, max_retries=0, explicit operation timeout and owned transport. Do not inherit arbitrary base URL, proxy, organization/project headers, custom auth headers or verbose SDK logging from the caller/environment. Use TLS verification and no redirects. B1/B3/B7 must review any real environment routing needs; fail configuration rather than override silently. The transport must enforce L5's response byte cap before buffering; use the already-installed HTTP transport's streaming boundary, with fake transport tests. If the installed SDK cannot satisfy this without a dependency change, stop for the specific change approval.
 
-Generation sends the existing system prompt and composed user prompt, non-streaming, max_tokens=256, temperature=0.4 and store=false (amended by T8.3 on 2026-12-18: the limit is sent as `max_completion_tokens`, with `reasoning_effort` `none`). Transcription sends the bounded memory stream with generated filename, selected model and response_format=json, non-streaming. No remote file upload API, background jobs, tools or conversation persistence are added. `store=false` is not a provider zero-retention promise. Current reference marks max_tokens deprecated; this slice retains the repository's parameter for compatibility with its existing model/API family. If the installed SDK/model cannot support the reviewed request, seek a compatibility decision rather than silently migrating it.
+Generation sends the existing system prompt and composed user prompt, non-streaming, max_tokens=256, temperature=0.4 and store=false (amended by T8.3 on 2026-12-18: the limit is sent as `max_completion_tokens`, with `reasoning_effort` `none`; amended on 2026-12-31: the live routes take the limit from `OPENAI_MAX_TOKENS`, default 1024). Transcription sends the bounded memory stream with generated filename, selected model and response_format=json, non-streaming. No remote file upload API, background jobs, tools or conversation persistence are added. `store=false` is not a provider zero-retention promise. Current reference marks max_tokens deprecated; this slice retains the repository's parameter for compatibility with its existing model/API family. If the installed SDK/model cannot support the reviewed request, seek a compatibility decision rather than silently migrating it.
 
 Validation uses exactly one selected capability, never both implicitly. Text probe: fixed `Reply with OK.`, max_tokens=8, temperature=0, store=false; a structurally valid nonempty text response proves access, not exact wording. Audio probe: one-second mono 16-kHz, 16-bit PCM silent WAV generated in memory with standard-library wave/io; a successful transcription object with a text string (including empty string) proves endpoint access. No customer media, prerecorded voice, downloaded fixture or local audio file. Validation sends only this fixture to the selected model; no list-models call is accepted as proof of operation access. Each validation can consume quota. Live approval and backend disclosure/rate controls remain B5.
 
@@ -356,7 +356,7 @@ Replaces the earlier all-platform broker flow. No AWS topology is selected.
 ### Current code
 
 Caller -> unauthenticated FastAPI route -> global OpenAI client/environment key -> provider.
-Generation also uses a prompt-only response cache and echoes input on failure. Both routes return result/model/file_type and, since 2026-12-25, total_tokens. This is a baseline to change, not a safe BYOK design.
+Generation also uses a prompt-only response cache and echoes input on failure. Both routes return result/model/file_type and, since 2026-12-25, total_tokens; since 2026-12-30 also prompt_tokens and completion_tokens. This is a baseline to change, not a safe BYOK design.
 
 ### Target logical flow
 
@@ -484,7 +484,7 @@ Decided by the lead (Mani). These are proposals to agree with the backend owner,
 
 **D-1 Key sources.** Both `customer_managed` and `platform_managed` sources are in scope. The module already models both and never substitutes one for the other. Customer key submission, storage, ownership and lifecycle stay with the backend.
 
-**D-2 Wire format for new endpoints.** Body `{"error_code": "...", "message": "...", "request_id": "..."}`. `error_code` is one of the module's allowlisted codes; `message` is a fixed safe sentence per code; nothing from the provider, the key or the caller's identifiers is echoed. Success responses keep `result`, `model` and `file_type`, and add `total_tokens` and `provider_request_id` when the provider reported them. Existing `/process` and `/openAI` keep their current format. Implemented as the pure mapping `http_contract.to_http` by T4.6 on 2026-11-13; no route uses it yet.
+**D-2 Wire format for new endpoints.** Body `{"error_code": "...", "message": "...", "request_id": "..."}`. `error_code` is one of the module's allowlisted codes; `message` is a fixed safe sentence per code; nothing from the provider, the key or the caller's identifiers is echoed. Success responses keep `result`, `model` and `file_type`, and add `total_tokens`, `provider_request_id` and, since 2026-12-31, `prompt_tokens` and `completion_tokens`, which are null when the provider did not report them. Existing `/process` and `/openAI` keep their current format. Implemented as the pure mapping `http_contract.to_http` by T4.6 on 2026-11-13; no route uses it yet.
 
 | `error_code` | HTTP status | Note |
 | --- | --- | --- |
@@ -509,7 +509,7 @@ Decided by the lead (Mani). These are proposals to agree with the backend owner,
 
 Local implementation of the P-1 contract as answered on 2026-11-15. Values the backend has not yet confirmed (C-3 `iss`/`aud`, C-4 resolve reply) are settings or strict parsing, never guesses.
 
-**Settings (all required; otherwise the routes answer 503 `NOT_CONFIGURED` and never reach a key).**
+**Settings (all required except `OPENAI_MAX_TOKENS`; otherwise the routes answer 503 `NOT_CONFIGURED` and never reach a key).**
 
 | Variable | Meaning |
 | --- | --- |
@@ -517,6 +517,7 @@ Local implementation of the P-1 contract as answered on 2026-11-15. Values the b
 | `MULTIMODAL_SERVICE_SECRET` | Shared service secret for the JWKS and resolve endpoints (interim, O-4); at least 32 characters |
 | `CREDENTIAL_JWT_ISSUER`, `CREDENTIAL_JWT_AUDIENCE` | Exact `iss` and `aud` values (C-3) |
 | `PROVIDER_APPROVED_TARGETS` | Approved models (D-5); since T8.3 (2026-12-18) `generate_text:gpt-6-luna,transcribe_audio:gpt-transcribe` |
+| `OPENAI_MAX_TOKENS` | Optional. Longest answer in tokens, shared with the old routes. Default 1024 on these routes; allowed 1 to 16384, and any other value counts as not configured |
 
 **Request flow.** The route takes exactly one `Authorization: Bearer` token, fully verifies it (ES256 only, issuer, audience, required claims, lifetime at most 90 s, skew 30 s) and checks that it is for this route's kind and not already used, before reading the body; at most 8 requests per process are in flight (429 `CAPACITY_EXCEEDED` beyond that); it then reads the body with a cap (JSON 512 KiB; multipart audio limit plus 256 KiB, parsed in memory). The handler verifies the token again and records its `jti` (per-process replay refusal), the orchestrator checks the approved targets, and the reader posts the token to `/internal/credentials/resolve` with the service secret. The reply must have exactly `binding`, `state`, `permitted_targets` and `key`, and its binding must equal the token's. In both, `credential_version` is a whole number from 1 (C-4, T5.6), kept internally as its decimal text; `scope_id` is a user UUID or `platform`. One provider operation runs; the key is discarded.
 

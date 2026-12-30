@@ -11,8 +11,9 @@ D-2 (lead decision, 2026-11-13; backend agreement pending):
   from the provider, the key or the caller's identifiers is included.
 - All access-type denials share one message (B3.11). A missing or unreadable
   service token is 401; every other denial is 403 with the same body shape.
-- Success: ``result``, ``model``, ``file_type`` (as today) plus ``total_tokens``
-  and ``provider_request_id`` from the generation step (B6.23) and the local
+- Success: ``result``, ``model``, ``file_type`` (as today) plus ``total_tokens``,
+  ``prompt_tokens`` (question), ``completion_tokens`` (answer) and
+  ``provider_request_id`` from the generation step (B6.23) and the local
   ``request_id``. Unreported usage is null, never zero.
 """
 
@@ -29,12 +30,16 @@ from services.provider_integration.types import (
     InvocationResult,
     Operation,
     Outcome,
+    UsageEntry,
     ValidationResult,
     new_request_id,
 )
 
 ERROR_FIELDS = frozenset({"error_code", "message", "request_id"})
-SUCCESS_FIELDS = frozenset({"result", "model", "file_type", "total_tokens", "provider_request_id", "request_id"})
+SUCCESS_FIELDS = frozenset({
+    "result", "model", "file_type", "total_tokens", "prompt_tokens", "completion_tokens",
+    "provider_request_id", "request_id",
+})
 
 _DENIED = "Access denied."
 
@@ -81,11 +86,8 @@ def _error(code: ErrorCode, request_id: str, status: int) -> Tuple[int, Body]:
     return status, {"error_code": code.value, "message": MESSAGES[code], "request_id": request_id}
 
 
-def _generation_usage(result: InvocationResult) -> Tuple[Optional[int], Optional[str]]:
-    for entry in result.usage:
-        if entry.operation is Operation.GENERATE_TEXT:
-            return entry.total_tokens, entry.provider_request_id
-    return None, None
+def _generation_usage(result: InvocationResult) -> Optional[UsageEntry]:
+    return next((entry for entry in result.usage if entry.operation is Operation.GENERATE_TEXT), None)
 
 
 def to_http(
@@ -104,13 +106,15 @@ def to_http(
         code = result.error_code
         status = 401 if service_auth_missing else STATUS_BY_CODE[code]  # type: ignore[index]
         return _error(code, result.request_id, status)  # type: ignore[arg-type]
-    total_tokens, provider_request_id = _generation_usage(result)  # type: ignore[arg-type]
+    usage = _generation_usage(result)  # type: ignore[arg-type]
     return 200, {
         "result": result.result,
         "model": result.model,  # type: ignore[union-attr]
         "file_type": result.file_type.value,  # type: ignore[union-attr]
-        "total_tokens": total_tokens,
-        "provider_request_id": provider_request_id,
+        "total_tokens": usage.total_tokens if usage else None,
+        "prompt_tokens": usage.input_tokens if usage else None,
+        "completion_tokens": usage.output_tokens if usage else None,
+        "provider_request_id": usage.provider_request_id if usage else None,
         "request_id": result.request_id,
     }
 

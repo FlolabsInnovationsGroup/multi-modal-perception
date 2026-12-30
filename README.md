@@ -22,16 +22,16 @@ Local revision 2.1 now specifies the module architecture, internal types, OpenAI
 | --- | --- |
 | `main.py` | FastAPI setup; mounts health/process/OpenAI/speech/provider routers |
 | `api/health.py` | Health route |
-| `api/process.py`, `api/openAI.py` | Multipart text/audio processing; protected only by the short-term `MULTIMODAL_API_KEY` check below |
+| `api/process.py`, `api/openAI.py` | Multipart text/audio processing, and pictures on `/process`; protected only by the short-term `MULTIMODAL_API_KEY` check below |
 | `api/speech.py` | Speech routes `POST /transcribe` (raw audio to text) and `POST /synthesize` (text to WAV); use the process-global `OPENAI_API_KEY`; protected by the short-term key check |
 | `api/service_auth.py` | Short-term service key check for every route except `/health` and the provider routes |
 | `api/provider_routes.py` | Provider-integration routes `/provider/invoke`, `/provider/transcribe`, `/provider/validate`, verified by the backend's signed token |
 | `services/openai_service.py` | Process-global AsyncOpenAI client/key, transcription and text generation, prompt-only response cache, echo on generation failure |
-| `schemas.py` | Response requires `result`, `model`, `file_type`, and `total_tokens` |
+| `schemas.py` | Response requires `result`, `model`, `file_type`, `total_tokens`, `prompt_tokens`, and `completion_tokens` |
 | `minicpm_test_case/` | Evaluation/test scripts, including image/audio/GPU-related work; not BYOK acceptance coverage |
 | `docs/` | Current feature requirements, contracts, plan, tests, review record, and historical references |
 
-Both processing routes accept optional `text_input` and `audio_file`; at least one non-empty input is required. Audio is transcribed before generation. Returned `file_type` is text or audio for these routes; schema enumeration also includes image/video but these routes do not thereby implement those inputs.
+Both processing routes accept optional `text_input` and `audio_file`; at least one non-empty input is required. Since 2026-12-31 `/process` also accepts up to 20 pictures, each sent as an `image_files` part (PNG, JPEG, WEBP or GIF, recognised by content; at most 10 MB each and 20 MB together; 415 or 413 otherwise), and then returns `file_type` `image`. One refused picture refuses the request. Pictures without text are described. Answers about pictures are never cached. Audio is transcribed before generation. Without a picture, `file_type` is text or audio; the schema also lists video, which no route implements.
 
 Known risks: shared credential-bearing client, cross-request content cache, raw exception logging, unbounded audio read, and successful-looking input echo on provider failure. These must not become the new credential path. No production-ready BYOK or backend-auth integration is claimed.
 
@@ -80,7 +80,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Do not expose the unauthenticated prototype publicly. Processing routes may make external provider calls and incur cost; starting a server or reading this README is not approval to use real credentials.
 
-The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, `OPENAI_REASONING_EFFORT` and `OPENAI_SYSTEM_PROMPT`. Since T8.3 (2026-12-18) the defaults are `gpt-6-luna` with `reasoning_effort` `none` for chat and `gpt-transcribe` for transcription, replacing models OpenAI shuts down on 2027-01-14 and 2027-02-26. `/synthesize` uses the Realtime API (`gpt-realtime-2.1-mini`, voice `alloy`, package `websockets`) because OpenAI retires every speech model on 2027-01-06; `OPENAI_TTS_READBACK_MIN_OVERLAP` (default 0.5, 0 turns it off) sets how closely the spoken transcript must match the text. Set `OPENAI_REASONING_EFFORT` to an empty value only for a model that does not accept it. The new feature must not fall back to the legacy environment key.
+The legacy service reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_MAX_TOKENS`, `OPENAI_TEMPERATURE`, `OPENAI_REASONING_EFFORT` and `OPENAI_SYSTEM_PROMPT`. Since T8.3 (2026-12-18) the defaults are `gpt-6-luna` with `reasoning_effort` `none` for chat and `gpt-transcribe` for transcription, replacing models OpenAI shuts down on 2027-01-14 and 2027-02-26. `/synthesize` uses the Realtime API (`gpt-realtime-2.1-mini`, voice `alloy`, package `websockets`) because OpenAI retires every speech model on 2027-01-06; `OPENAI_TTS_READBACK_MIN_OVERLAP` (default 0.5, 0 turns it off) sets how closely the spoken transcript must match the text. Set `OPENAI_REASONING_EFFORT` to an empty value only for a model that does not accept it. The `/provider/*` routes also read `OPENAI_MAX_TOKENS` for the answer length (default 1024 there, 256 on the old routes). The new feature must not fall back to the legacy environment key.
 
 For new-feature local tests, use synthetic fakes and no real key. Do not paste keys into shell commands, files, CI variables, AI/chat, or fixtures. Staging key delivery awaits the approved backend contract.
 

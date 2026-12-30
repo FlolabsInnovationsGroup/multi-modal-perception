@@ -38,10 +38,10 @@ FloRouter's `model: minicpm-v-4.6` is **explicit**, so it bypasses benchmark-bas
 Only `text` is mandatory. For text-only requests omit `image_data_url`. The image must be an embedded PNG, JPEG or WebP data URL. The endpoint **does not fetch arbitrary remote URLs** and does not accept audio/video. Limits: 16,384 text characters, 4 MiB decoded image, 6 MiB total request body, 1 MiB response, 1–1024 generated tokens. Extra request fields, e.g., alternate model, fallback list and direct provider URL, are rejected. Responses use the existing `PerceptionOutput` field names:
 
 ```json
-{"result": "A bicycle on a road.", "model": "minicpm-v-4.6", "file_type": "image", "total_tokens": 212}
+{"result": "A bicycle on a road.", "model": "minicpm-v-4.6", "file_type": "image", "total_tokens": 212, "prompt_tokens": 201, "completion_tokens": 11}
 ```
 
-`total_tokens` is the usage that MiniCPM reports, as in `/process`; 0 when it reports none.
+The three token counts are the usage that MiniCPM reports, with the names of `/process`; a count it does not report is 0.
 
 For text-only requests `file_type` is `text`. Errors are minimal allowlisted `{"error_code":"..."}` payloads; upstream bodies, keys, image contents, and exception details are not forwarded. No log or persistent cache is introduced by this bridge. The app's existing middleware rejects unauthorized callers **before reading** request bodies.
 

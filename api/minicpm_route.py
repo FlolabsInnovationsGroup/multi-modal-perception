@@ -71,4 +71,5 @@ async def _answer(request: Request) -> PerceptionReply:
         private=args.private, max_tokens=args.max_tokens,
     )
     return PerceptionReply(result=answer.text, model=MODEL_ALIAS, file_type=answer.file_type,
-                           total_tokens=answer.total_tokens)
+                           total_tokens=answer.total_tokens, prompt_tokens=answer.prompt_tokens,
+                           completion_tokens=answer.completion_tokens)

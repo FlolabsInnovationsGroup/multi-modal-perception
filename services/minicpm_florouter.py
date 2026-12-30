@@ -123,6 +123,8 @@ class MiniCPMAnswer(NamedTuple):
     text: str
     file_type: str
     total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
 
 
 def validate_image_data_url(value: str) -> str:
@@ -229,6 +231,12 @@ class MiniCPMClient:
         if answered_by not in _ALLOWED_MODEL_NAMES:
             raise MiniCPMError("minicpm_model_mismatch")
         usage = parsed.get("usage")
-        tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         return MiniCPMAnswer(result, "image" if image_data_url is not None else "text",
-                             tokens if type(tokens) is int and tokens >= 0 else 0)
+                             _count(usage, "total_tokens"), _count(usage, "prompt_tokens"),
+                             _count(usage, "completion_tokens"))
+
+
+def _count(usage: object, name: str) -> int:
+    """One token count of the answer, 0 when the server reports none that can be read."""
+    value = usage.get(name) if isinstance(usage, dict) else None
+    return value if type(value) is int and value >= 0 else 0

@@ -131,13 +131,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         response = await self.send({"text": "Describe MiniCPM's purpose."})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {"result": "An image of a bicycle.",
-                                           "model": MODEL_ALIAS, "file_type": "text", "total_tokens": 13})
+                                           "model": MODEL_ALIAS, "file_type": "text",
+                                           "total_tokens": 13, "prompt_tokens": 9, "completion_tokens": 4})
         self.assertEqual(self.assert_payload()["messages"][0]["content"], "Describe MiniCPM's purpose.")
 
     async def test_image_and_text_preserved_end_to_end(self):
         response = await self.send({"text": "Describe this picture.", "image_data_url": IMAGE})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["file_type"], "image")
+        self.assertEqual(response.json(), {"result": "An image of a bicycle.", "model": MODEL_ALIAS, "file_type": "image",
+                                           "total_tokens": 13, "prompt_tokens": 9, "completion_tokens": 4})
         parts = self.assert_payload(image=True)["messages"][0]["content"]
         self.assertEqual(parts[0], {"type": "text", "text": "Describe this picture."})
         self.assertEqual(parts[1], {"type": "image_url", "image_url": {"url": IMAGE}})
@@ -285,9 +287,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_answer_without_usage_counts_no_tokens(self):
         body = upstream_response().json()
-        for usage in (None, "13", {"total_tokens": True}, {"total_tokens": -1}, {}):
-            self.behavior = lambda _: httpx.Response(200, headers={"x-litellm-model-group": MODEL_ALIAS}, json=body | {"usage": usage})
-            self.assertEqual((await self.send({"text": "Hi"})).json()["total_tokens"], 0)
+        names = ("total_tokens", "prompt_tokens", "completion_tokens")
+        for usage, expected in [
+            (None, (0, 0, 0)), ("13", (0, 0, 0)), ({}, (0, 0, 0)), (dict.fromkeys(names, True), (0, 0, 0)),
+            (dict.fromkeys(names, -1), (0, 0, 0)), ({"total_tokens": 13}, (13, 0, 0)),
+        ]:
+            with self.subTest(usage=usage):
+                self.behavior = lambda _: httpx.Response(200, headers={"x-litellm-model-group": MODEL_ALIAS}, json=body | {"usage": usage})
+                response = await self.send({"text": "Hi"})
+                self.assertEqual((response.status_code, *(response.json()[n] for n in names)), (200, *expected))
 
     async def test_too_many_requests_are_refused_before_the_model(self):
         with mock.patch.dict(os.environ, {"MINICPM_MAX_PER_MINUTE": "2"}):

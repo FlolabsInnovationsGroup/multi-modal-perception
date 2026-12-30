@@ -722,6 +722,38 @@ Decided by the lead (Mani) in conversation on 2026-11-13. These settle the open 
 **Decided by the lead (2026-12-25):** `/process` and `/openAI` return `total_tokens` next to `result`, `model` and `file_type`. The field was built in September and lost in a merge (6a45011), so FloBrain would have recorded 0 tokens for every chat.
 
 - **Correction:** the B6 check above says `main` returned `total_tokens`. The service counted it, but the reply never contained it.
+- **Correction (2026-12-30):** on 2026-12-25 FloBrain's `main` did not record usage yet. Its PR #418, merged on 2026-12-28, does.
+
+## Separate question and answer token counts — 2026-12-30
+
+**Decided by the lead (2026-12-30):** `/process` and `/openAI` also return `prompt_tokens` and `completion_tokens`, the names FloBrain's usage records already use. `total_tokens` stays, so FloBrain keeps working without a change.
+
+- **For the backend owner:** save the two numbers in `record_chat_usage` and the usage summaries, which write 0 today.
+
+## User keys: gaps between FloBrain and this service — 2026-12-31
+
+FloBrain's code (its main at `db39c60`) was compared with these routes, and its token code was run against them offline. The token format and the key lookup reply match.
+
+**Decided by the lead (2026-12-31), done here:** the `/provider/*` routes take the answer length from `OPENAI_MAX_TOKENS` (default 1024) instead of a fixed 256, and also return `prompt_tokens` and `completion_tokens`.
+
+**For the backend owner, before user keys can work:**
+
+- Call `/provider/invoke` and `/provider/validate`, not `/invoke` and `/validate`.
+- Key check: send `{"operation": "generate_text", "model": "gpt-6-luna"}` and name only that target in the token. Store a null `reason_code` as empty text.
+- Replace the `gpt-4o-mini` models in the chat default and in the permitted targets, including those of saved keys.
+- Give chat the user, so it can choose the user's own key. Today it only looks for the platform key.
+
+**Decided by the lead (2026-12-31), for the backend owner to build:**
+
+- If a user's own key fails, FloBrain shows the user an error. It never uses the company key instead. This service already never switches keys.
+- Chats on a user's own key do not count towards the user's monthly limit, because the user pays OpenAI for them. Suggested to the backend owner, not decided: still record their tokens, marked as the user's own key, so the usage page stays complete.
+
+## Pictures on `/process` — 2026-12-31
+
+**Decided by the lead (2026-12-31):** add pictures to `/process`, for company-key chat first; `/provider/*` follows when users' own keys work.
+
+- **Several pictures (asked for by the lead, 2026-12-31):** up to 20 in one request, like Claude's app.
+- **For the backend owner:** send the conversation's pictures as `image_files` parts, newest kept when over the limits, and leave out pictures this service refuses: a saved one would otherwise make every later message in that chat fail. A tested patch exists. Several pictures in one message also need a website and database change in FloBrain.
 
 ## MiniCPM route `/minicpm/invoke` — decision pending, 2026-12-30
 

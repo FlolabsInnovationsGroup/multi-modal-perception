@@ -118,10 +118,10 @@ Returns `status` (`valid`, `rejected` or `indeterminate`), `reason_code`, `check
 
 ```json
 {"result": "...", "model": "gpt-4o-mini", "file_type": "text", "total_tokens": 15,
- "provider_request_id": "req_...", "request_id": "..."}
+ "prompt_tokens": 10, "completion_tokens": 5, "provider_request_id": "req_...", "request_id": "..."}
 ```
 
-`total_tokens` and `provider_request_id` come from the generation step and are `null` when the provider did not report them. Null means unknown, not zero.
+`total_tokens`, `prompt_tokens` and `completion_tokens` (both added on 2026-12-31) and `provider_request_id` come from the generation step and are `null` when the provider did not report them. Null means unknown, not zero.
 
 **Errors**: `{"error_code": "...", "message": "...", "request_id": "..."}`.
 

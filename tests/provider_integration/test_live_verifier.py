@@ -263,6 +263,15 @@ class SettingsTests(unittest.TestCase):
                         env[name] = value
                     self.assertIsNone(load_live_settings(env))
 
+    def test_answer_length_is_optional_but_must_be_valid(self):
+        self.assertEqual(load_live_settings(ENV).max_answer_tokens, 1024)
+        for text, expected in (("1", 1), ("700", 700), (" 2048 ", 2048), ("16384", 16384)):
+            with self.subTest(value=text):
+                self.assertEqual(load_live_settings({**ENV, "OPENAI_MAX_TOKENS": text}).max_answer_tokens, expected)
+        for text in ("", "0", "-5", "1.5", "abc", "16385", "9" * 5000, "\u0661\u0662"):
+            with self.subTest(value=repr(text)[:20]):
+                self.assertIsNone(load_live_settings({**ENV, "OPENAI_MAX_TOKENS": text}))
+
     def test_secret_is_redacted(self):
         live = load_live_settings(ENV)
         self.assertNotIn(SERVICE_SECRET, repr(live))
